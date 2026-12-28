@@ -10,11 +10,16 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"burrow/internal/client"
+	"burrow/internal/config"
+	"burrow/internal/protocol"
 )
 
-const usage = "usage: burrow http <port|host:port> [--subdomain name] [--server url]"
+const usage = `usage:
+  burrow login --server <url>
+  burrow http <port|host:port> [--subdomain name] [--host-header value] [--server url]`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -26,31 +31,78 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
-	if len(args) == 0 || args[0] != "http" {
+	if len(args) == 0 {
 		return errors.New(usage)
+	}
+	switch args[0] {
+	case "http":
+		return runHTTP(ctx, args[1:])
+	case "login":
+		return runLogin(args[1:])
+	default:
+		return errors.New(usage)
+	}
+}
+
+func runHTTP(ctx context.Context, args []string) error {
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
 	}
 	fs := flag.NewFlagSet("burrow http", flag.ContinueOnError)
 	subdomain := fs.String("subdomain", "", "requested subdomain `name` (default random)")
-	server := fs.String("server", "http://localhost:8080", "server `url`")
-	positional, err := parseInterspersed(fs, args[1:])
+	server := fs.String("server", cfg.Server, "server `url`")
+	hostHeader := fs.String("host-header", "", "Host header `value` sent to the local app; \"rewrite\" uses the local address")
+	positional, err := parseInterspersed(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(positional) != 1 {
 		return errors.New(usage)
 	}
+	if *server == "" || cfg.Token == "" {
+		return errors.New("not logged in; run: burrow login --server <url>")
+	}
 	local := localAddr(positional[0])
+	if *hostHeader == "rewrite" {
+		*hostHeader = local
+	}
 	c, err := client.New(client.Options{
-		ServerURL:    *server,
-		Subdomain:    *subdomain,
-		LocalAddr:    local,
-		OnConnected:  func(url string) { fmt.Printf("%s -> %s\n", url, local) },
+		ServerURL:   *server,
+		Token:       cfg.Token,
+		Subdomain:   *subdomain,
+		HostHeader:  *hostHeader,
+		LocalAddr:   local,
+		OnConnected: func(url string) { fmt.Printf("%s -> %s\n", url, local) },
+		OnDisconnected: func(err error, retryIn time.Duration) {
+			fmt.Fprintf(os.Stderr, "%v; retrying in %v\n", err, retryIn.Round(100*time.Millisecond))
+		},
+		OnRequest: func(ev protocol.RequestEvent) {
+			fmt.Printf("%s %s %d %v\n", ev.Method, ev.Path, ev.Status, ev.Duration.Round(time.Millisecond))
+		},
 		OnLocalError: func(err error) { fmt.Fprintln(os.Stderr, "local app unreachable:", err) },
 	})
 	if err != nil {
 		return err
 	}
 	return c.Run(ctx)
+}
+
+// loadConfig reads the config file. BURROW_SERVER and BURROW_TOKEN override it,
+// which suits CI jobs and containers.
+func loadConfig() (config.Config, error) {
+	path, err := config.DefaultPath()
+	if err != nil {
+		return config.Config{}, err
+	}
+	cfg, err := config.Load(path)
+	if v := os.Getenv("BURROW_SERVER"); v != "" {
+		cfg.Server = v
+	}
+	if v := os.Getenv("BURROW_TOKEN"); v != "" {
+		cfg.Token = v
+	}
+	return cfg, err
 }
 
 // parseInterspersed allows flags after positional arguments, as in

@@ -9,20 +9,45 @@ import (
 	"strings"
 	"time"
 
+	"burrow/internal/protocol"
+
 	"github.com/hashicorp/yamux"
 )
 
 // tunnel is one connected client together with the proxy that reaches it.
 type tunnel struct {
-	name    string
-	session *yamux.Session
-	proxy   *httputil.ReverseProxy
+	name     string
+	tokenID  string
+	instance string
+	session  *yamux.Session
+	proxy    *httputil.ReverseProxy
+	slots    chan struct{} // Semaphore bounding concurrent streams.
+	events   chan protocol.RequestEvent
 }
 
-func newTunnel(name string, session *yamux.Session, log *slog.Logger) *tunnel {
-	t := &tunnel{name: name, session: session}
+type tunnelConfig struct {
+	name, tokenID, instance string
+	hostHeader              string
+	maxStreams              int
+}
+
+func newTunnel(cfg tunnelConfig, session *yamux.Session, log *slog.Logger) *tunnel {
+	name := cfg.name
+	t := &tunnel{
+		name:     name,
+		tokenID:  cfg.tokenID,
+		instance: cfg.instance,
+		session:  session,
+		slots:    make(chan struct{}, cfg.maxStreams),
+		events:   make(chan protocol.RequestEvent, 256),
+	}
 	t.proxy = &httputil.ReverseProxy{
-		Rewrite: rewrite,
+		Rewrite: func(r *httputil.ProxyRequest) {
+			rewrite(r)
+			if cfg.hostHeader != "" {
+				r.Out.Host = cfg.hostHeader
+			}
+		},
 		Transport: &http.Transport{
 			DialContext: func(context.Context, string, string) (net.Conn, error) {
 				return session.OpenStream()
@@ -36,11 +61,19 @@ func newTunnel(name string, session *yamux.Session, log *slog.Logger) *tunnel {
 			// silently decompress what the app sent.
 			DisableCompression: true,
 			// Lets the app reject an upload before the visitor sends it.
-			ExpectContinueTimeout: time.Second,
+			ExpectContinueTimeout:  time.Second,
+			MaxResponseHeaderBytes: 1 << 20,
+			// There is deliberately no ResponseHeaderTimeout: long polling is
+			// legitimate, and dead tunnels are caught by the heartbeat.
 		},
 		// Buffering would hold back SSE and any other slowly produced response.
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if r.Context().Err() != nil {
+				// The visitor left, so this is seen only in the log.
+				w.WriteHeader(statusClientClosedRequest)
+				return
+			}
 			log.Debug("proxy error", "tunnel", name, "err", err)
 			writeError(w, r, http.StatusBadGateway, errorPage{
 				Title:  "The local app is not responding",
@@ -52,14 +85,47 @@ func newTunnel(name string, session *yamux.Session, log *slog.Logger) *tunnel {
 	return t
 }
 
-func (t *tunnel) serve(w http.ResponseWriter, r *http.Request) {
+// statusClientClosedRequest is nginx's convention. HTTP defines no status for a
+// visitor that leaves before the answer.
+const statusClientClosedRequest = 499
+
+func (t *tunnel) serve(rw http.ResponseWriter, r *http.Request) {
+	w := &responseWriter{ResponseWriter: rw}
+	start := time.Now()
+	defer func() { t.report(r, w.status, time.Since(start)) }()
+
+	select {
+	case t.slots <- struct{}{}:
+		defer func() { <-t.slots }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		writeError(w, r, http.StatusServiceUnavailable, errorPage{
+			Title:  "Too many concurrent requests",
+			Detail: "The tunnel " + t.name + " is at its limit. Try again in a moment.",
+		})
+		return
+	}
 	if r.ProtoMajor == 1 && r.ContentLength != 0 {
 		// By default net/http consumes the request body before sending response
 		// headers, which breaks apps that answer while still reading. If this is
 		// unsupported we merely keep that default.
 		_ = http.NewResponseController(w).EnableFullDuplex()
 	}
-	t.proxy.ServeHTTP(&responseWriter{w}, r)
+	t.proxy.ServeHTTP(w, r)
+}
+
+// report queues a log event. If the client reads its log too slowly events are
+// dropped, since logging must never hold up traffic.
+func (t *tunnel) report(r *http.Request, status int, d time.Duration) {
+	// The query is left out because it often carries secrets.
+	path := r.URL.EscapedPath()
+	if len(path) > 1024 {
+		path = path[:1024] + "..."
+	}
+	select {
+	case t.events <- protocol.RequestEvent{Method: r.Method, Path: path, Status: status, Duration: d}:
+	default:
+	}
 }
 
 func rewrite(r *httputil.ProxyRequest) {

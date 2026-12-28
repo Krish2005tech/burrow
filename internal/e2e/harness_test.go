@@ -14,6 +14,7 @@ import (
 
 	"burrow/internal/client"
 	"burrow/internal/server"
+	"burrow/internal/token"
 )
 
 const waitLimit = 10 * time.Second
@@ -38,8 +39,10 @@ func checkLeaks(t *testing.T) {
 }
 
 type testServer struct {
-	addr string
-	stop func() error // Shuts down and returns Serve's error. Idempotent.
+	addr   string
+	tokens *token.Store
+	token  string       // Accepted by the server.
+	stop   func() error // Shuts down and returns Serve's error. Idempotent.
 }
 
 func startServer(t *testing.T, edit ...func(*server.Config)) *testServer {
@@ -48,7 +51,12 @@ func startServer(t *testing.T, edit ...func(*server.Config)) *testServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := server.Config{Domain: "localhost", Dev: true, ShutdownGrace: time.Second}
+	tokens := token.NewStore(t.TempDir())
+	tok, _, err := tokens.Create("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := server.Config{Domain: "localhost", Dev: true, ShutdownGrace: time.Second, Authenticate: tokens.Authenticate}
 	for _, e := range edit {
 		e(&cfg)
 	}
@@ -59,7 +67,7 @@ func startServer(t *testing.T, edit ...func(*server.Config)) *testServer {
 		defer close(done)
 		serveErr = server.New(cfg).Serve(ctx, ln)
 	}()
-	s := &testServer{addr: ln.Addr().String()}
+	s := &testServer{addr: ln.Addr().String(), tokens: tokens, token: tok}
 	s.stop = func() error {
 		cancel()
 		select {
@@ -89,6 +97,7 @@ func startClient(t *testing.T, s *testServer, localAddr string, edit ...func(*cl
 	t.Helper()
 	tc := &testClient{connected: make(chan string, 16), done: make(chan struct{})}
 	opts := client.Options{
+		Token:       s.token,
 		LocalAddr:   localAddr,
 		OnConnected: func(url string) { tc.connected <- url },
 	}

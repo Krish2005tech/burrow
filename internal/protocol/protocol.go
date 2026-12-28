@@ -6,7 +6,10 @@
 // server can push RequestEvents for the client's live log.
 package protocol
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 // Version is bumped on incompatible changes to the handshake or stream usage.
 const Version = 1
@@ -20,9 +23,17 @@ const MaxHelloBytes = 8 << 10
 
 // Hello is the client's opening message.
 type Hello struct {
-	Version int `json:"version"`
+	Version int    `json:"version"`
+	Token   string `json:"token"`
 	// Subdomain is the requested name. Empty asks the server to pick one.
 	Subdomain string `json:"subdomain,omitempty"`
+	// Instance is a random ID the client process keeps across reconnects. It
+	// lets the process take its name back from its own dead connection, while a
+	// second process using the same token is refused.
+	Instance string `json:"instance,omitempty"`
+	// HostHeader, if set, replaces the visitor's Host header in requests to the
+	// local app. Some dev servers reject hosts they do not know.
+	HostHeader string `json:"host_header,omitempty"`
 }
 
 // Welcome is the server's answer. Exactly one of Error and URL is set.
@@ -32,12 +43,28 @@ type Welcome struct {
 	Error     *Error `json:"error,omitempty"`
 }
 
+// RequestEvent describes one finished public request.
+//
+// The server reports these because it alone sees every outcome, including
+// requests that never reach the client, and because the client can then remain
+// a plain byte pipe.
+type RequestEvent struct {
+	Method   string        `json:"method"`
+	Path     string        `json:"path"`
+	Status   int           `json:"status"`
+	Duration time.Duration `json:"duration_ns"`
+}
+
 // ErrorCode lets the client react to a refusal without parsing prose.
 type ErrorCode string
 
 const (
 	CodeBadRequest         ErrorCode = "bad_request"
 	CodeUnsupportedVersion ErrorCode = "unsupported_version"
+	CodeUnauthorized       ErrorCode = "unauthorized"
+	CodeInvalidSubdomain   ErrorCode = "invalid_subdomain"
+	CodeReservedSubdomain  ErrorCode = "reserved_subdomain"
+	CodeTooManyTunnels     ErrorCode = "too_many_tunnels"
 	CodeSubdomainInUse     ErrorCode = "subdomain_in_use"
 	CodeInternal           ErrorCode = "internal"
 )

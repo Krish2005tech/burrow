@@ -26,6 +26,16 @@ type Config struct {
 	// Dev also accepts clients on the bare domain, because tunnel.localhost
 	// does not resolve on every platform.
 	Dev bool
+	// Authenticate resolves a token to a stable, non-secret ID. Required.
+	Authenticate func(token string) (id string, ok bool, err error)
+
+	MaxTunnelsPerToken  int // Default 5.
+	MaxStreamsPerTunnel int // Default 200.
+	MaxHeaderBytes      int // Default 64 KiB.
+	// HeaderTimeout bounds reading request headers. There is no timeout for
+	// whole requests, because that would cut long-lived streams.
+	HeaderTimeout time.Duration
+
 	// ShutdownGrace is how long in-flight requests get to finish.
 	ShutdownGrace time.Duration
 	Wire          wire.Options
@@ -43,6 +53,8 @@ type Server struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	handshakes chan struct{} // Semaphore for unauthenticated connections.
+
 	urlScheme, urlPort string // Set by Serve before any request is handled.
 
 	mu       sync.Mutex
@@ -52,15 +64,26 @@ type Server struct {
 
 func New(cfg Config) *Server {
 	cfg.Domain = strings.ToLower(strings.Trim(cfg.Domain, "."))
-	if cfg.ShutdownGrace <= 0 {
-		cfg.ShutdownGrace = 10 * time.Second
-	}
+	setDefault(&cfg.MaxTunnelsPerToken, 5)
+	setDefault(&cfg.MaxStreamsPerTunnel, 200)
+	setDefault(&cfg.MaxHeaderBytes, 64<<10)
+	setDefault(&cfg.HeaderTimeout, 10*time.Second)
+	setDefault(&cfg.ShutdownGrace, 10*time.Second)
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
-	s := &Server{cfg: cfg, log: cfg.Logger, registry: newRegistry()}
+	s := &Server{
+		cfg: cfg, log: cfg.Logger, registry: newRegistry(cfg.MaxTunnelsPerToken),
+		handshakes: make(chan struct{}, maxPendingHandshakes),
+	}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	return s
+}
+
+func setDefault[T int | time.Duration](v *T, def T) {
+	if *v <= 0 {
+		*v = def
+	}
 }
 
 // Serve handles connections on ln until ctx is cancelled, then shuts down
@@ -72,8 +95,11 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	}
 	srv := &http.Server{
 		Handler:           s,
-		ReadHeaderTimeout: 10 * time.Second,
-		ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelDebug),
+		ReadHeaderTimeout: s.cfg.HeaderTimeout,
+		MaxHeaderBytes:    s.cfg.MaxHeaderBytes,
+		// Applies only between requests on a kept-alive connection.
+		IdleTimeout: 2 * time.Minute,
+		ErrorLog:    slog.NewLogLogger(s.log.Handler(), slog.LevelDebug),
 	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()

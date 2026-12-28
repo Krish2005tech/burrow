@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,18 +32,30 @@ const (
 type Options struct {
 	// ServerURL is the server's base URL, e.g. https://tunnel.example.com.
 	ServerURL string
-	Subdomain string
+	Token     string
+	Subdomain string // Empty lets the server choose.
+	// HostHeader, if set, replaces the Host header the local app sees.
+	HostHeader string
 	// LocalAddr is the host:port that receives the traffic.
 	LocalAddr string
 	Wire      wire.Options
+	// MinBackoff and MaxBackoff bound the reconnect delay. They default to
+	// 500ms and 30s.
+	MinBackoff, MaxBackoff time.Duration
 
-	OnConnected  func(publicURL string)
-	OnLocalError func(error)
+	OnConnected    func(publicURL string)
+	OnDisconnected func(err error, retryIn time.Duration)
+	OnRequest      func(protocol.RequestEvent)
+	OnLocalError   func(error)
 }
 
 type Client struct {
 	opts     Options
 	endpoint string
+	instance string
+	// subdomain starts as the requested name and becomes the granted one, so
+	// that a random name also survives reconnects. Only Run touches it.
+	subdomain string
 }
 
 func New(opts Options) (*Client, error) {
@@ -53,10 +66,28 @@ func New(opts Options) (*Client, error) {
 	if opts.OnConnected == nil {
 		opts.OnConnected = func(string) {}
 	}
+	if opts.OnDisconnected == nil {
+		opts.OnDisconnected = func(error, time.Duration) {}
+	}
+	if opts.OnRequest == nil {
+		opts.OnRequest = func(protocol.RequestEvent) {}
+	}
+	if opts.MinBackoff <= 0 {
+		opts.MinBackoff = 500 * time.Millisecond
+	}
+	if opts.MaxBackoff <= 0 {
+		opts.MaxBackoff = 30 * time.Second
+	}
 	if opts.OnLocalError == nil {
 		opts.OnLocalError = func(error) {}
 	}
-	return &Client{opts: opts, endpoint: endpoint}, nil
+	return &Client{opts: opts, endpoint: endpoint, instance: rand.Text(), subdomain: opts.Subdomain}, nil
+}
+
+// CheckServerURL reports whether New would accept the URL.
+func CheckServerURL(server string) error {
+	_, err := endpointURL(server)
+	return err
 }
 
 // endpointURL turns what a user would type into the WebSocket endpoint.
@@ -82,38 +113,90 @@ func endpointURL(server string) (string, error) {
 	if u.Hostname() == "" {
 		return "", errors.New("invalid server URL: missing host")
 	}
+	if u.Scheme == "ws" && !isLoopback(u.Hostname()) {
+		return "", errors.New("refusing to send the token over plain HTTP; use an https:// server URL")
+	}
 	return u.JoinPath(protocol.ConnectPath).String(), nil
 }
 
-// Run holds the tunnel open until ctx is cancelled or the connection ends. All
-// goroutines it started have finished when it returns.
-func (c *Client) Run(ctx context.Context) error {
-	session, err := c.connect(ctx)
-	if err != nil {
-		return err
+func isLoopback(host string) bool {
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
 	}
-	c.serve(ctx, session)
-	if ctx.Err() != nil {
-		return nil
-	}
-	return errors.New("connection to the server was lost")
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
-func (c *Client) connect(ctx context.Context) (_ *yamux.Session, err error) {
+// Run keeps the tunnel open, reconnecting as needed, until ctx is cancelled or
+// the server refuses for a reason that retrying cannot fix. All goroutines it
+// started have finished when it returns.
+func (c *Client) Run(ctx context.Context) error {
+	retry := backoff{min: c.opts.MinBackoff, max: c.opts.MaxBackoff}
+	connected := false
+	for {
+		session, events, err := c.connect(ctx)
+		if err == nil {
+			connected = true
+			start := time.Now()
+			c.serve(ctx, session, events)
+			err = errors.New("connection to the server was lost")
+			// Short-lived sessions count as failures, or a server that accepts
+			// and then drops connections would be hammered.
+			if time.Since(start) > 10*time.Second {
+				retry.reset()
+			}
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		if isFatal(err, connected) {
+			return err
+		}
+		delay := retry.next()
+		c.opts.OnDisconnected(err, delay)
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return nil
+		}
+	}
+}
+
+// isFatal reports whether retrying after err is pointless.
+func isFatal(err error, connectedBefore bool) bool {
+	var refusal *protocol.Error
+	if !errors.As(err, &refusal) {
+		return false // Network trouble passes.
+	}
+	switch refusal.Code {
+	case protocol.CodeInternal:
+		return false
+	case protocol.CodeSubdomainInUse, protocol.CodeTooManyTunnels:
+		// On first connect the user should hear about it. Later, the name was
+		// ours a moment ago and may well become free again.
+		return !connectedBefore
+	default:
+		return true
+	}
+}
+
+// connect dials and performs the handshake. The returned decoder yields the
+// RequestEvents that follow on the control stream.
+func (c *Client) connect(ctx context.Context) (_ *yamux.Session, events *json.Decoder, err error) {
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
 
 	ws, resp, err := websocket.Dial(ctx, c.endpoint, nil)
 	if err != nil {
 		if resp != nil {
-			return nil, fmt.Errorf("server answered %s, is this a burrow server?", resp.Status)
+			return nil, nil, fmt.Errorf("server answered %s, is this a burrow server?", resp.Status)
 		}
-		return nil, fmt.Errorf("dialing server: %w", err)
+		return nil, nil, fmt.Errorf("dialing server: %w", err)
 	}
 	session, err := wire.Client(ws, c.opts.Wire)
 	if err != nil {
 		_ = ws.CloseNow()
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() {
 		if err != nil {
@@ -127,25 +210,33 @@ func (c *Client) connect(ctx context.Context) (_ *yamux.Session, err error) {
 
 	control, err := session.OpenStream()
 	if err != nil {
-		return nil, fmt.Errorf("opening control stream: %w", err)
+		return nil, nil, fmt.Errorf("opening control stream: %w", err)
 	}
-	hello := protocol.Hello{Version: protocol.Version, Subdomain: c.opts.Subdomain}
+	hello := protocol.Hello{
+		Version:    protocol.Version,
+		Token:      c.opts.Token,
+		Subdomain:  c.subdomain,
+		Instance:   c.instance,
+		HostHeader: c.opts.HostHeader,
+	}
 	if err := json.NewEncoder(control).Encode(hello); err != nil {
-		return nil, fmt.Errorf("sending handshake: %w", err)
+		return nil, nil, fmt.Errorf("sending handshake: %w", err)
 	}
 	var welcome protocol.Welcome
-	if err := json.NewDecoder(control).Decode(&welcome); err != nil {
-		return nil, fmt.Errorf("reading handshake: %w", err)
+	events = json.NewDecoder(control)
+	if err := events.Decode(&welcome); err != nil {
+		return nil, nil, fmt.Errorf("reading handshake: %w", err)
 	}
 	if welcome.Error != nil {
-		return nil, welcome.Error
+		return nil, nil, welcome.Error
 	}
+	c.subdomain = welcome.Subdomain
 	c.opts.OnConnected(welcome.URL)
-	return session, nil
+	return session, events, nil
 }
 
 // serve pipes incoming streams until the session ends.
-func (c *Client) serve(ctx context.Context, session *yamux.Session) {
+func (c *Client) serve(ctx context.Context, session *yamux.Session, events *json.Decoder) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = session.Close() })
@@ -153,6 +244,15 @@ func (c *Client) serve(ctx context.Context, session *yamux.Session) {
 
 	var pipes sync.WaitGroup
 	defer pipes.Wait()
+	pipes.Go(func() {
+		for {
+			var ev protocol.RequestEvent
+			if events.Decode(&ev) != nil {
+				return
+			}
+			c.opts.OnRequest(ev)
+		}
+	})
 	for {
 		stream, err := session.AcceptStream()
 		if err != nil {

@@ -2,12 +2,13 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"burrow/internal/protocol"
@@ -17,10 +18,23 @@ import (
 	"github.com/hashicorp/yamux"
 )
 
-const handshakeTimeout = 10 * time.Second
+const (
+	handshakeTimeout = 10 * time.Second
+	// maxPendingHandshakes bounds the resources held by unauthenticated peers.
+	maxPendingHandshakes = 256
+)
 
 // handleConnect owns a client session from WebSocket upgrade to disconnect.
 func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
+	select {
+	case s.handshakes <- struct{}{}:
+	default:
+		http.Error(w, "too many pending connections", http.StatusServiceUnavailable)
+		return
+	}
+	release := sync.OnceFunc(func() { <-s.handshakes })
+	defer release()
+
 	ws, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return // Accept has already replied.
@@ -55,13 +69,25 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.registry.remove(t)
+	release()
 
-	if err := json.NewEncoder(control).Encode(protocol.Welcome{URL: s.publicURL(t.name), Subdomain: t.name}); err != nil {
+	enc := json.NewEncoder(control)
+	if err := enc.Encode(protocol.Welcome{URL: s.publicURL(t.name), Subdomain: t.name}); err != nil {
 		return
 	}
-	log.Info("tunnel opened", "tunnel", t.name)
-	<-session.CloseChan()
-	log.Info("tunnel closed", "tunnel", t.name)
+	log = log.With("tunnel", t.name, "token_id", t.tokenID)
+	log.Info("tunnel opened")
+	defer log.Info("tunnel closed")
+	for {
+		select {
+		case ev := <-t.events:
+			if enc.Encode(ev) != nil {
+				return
+			}
+		case <-session.CloseChan():
+			return
+		}
+	}
 }
 
 func readHello(session *yamux.Session) (*yamux.Stream, protocol.Hello, error) {
@@ -102,16 +128,33 @@ func (s *Server) register(hello protocol.Hello, session *yamux.Session) (*tunnel
 		return nil, protocol.Errorf(protocol.CodeUnsupportedVersion,
 			"client speaks protocol %d but the server needs %d; upgrade the older one", hello.Version, protocol.Version)
 	}
-	name := hello.Subdomain
+	tokenID, ok, err := s.cfg.Authenticate(hello.Token)
+	if err != nil {
+		return nil, fmt.Errorf("checking token: %w", err)
+	}
+	if !ok {
+		return nil, protocol.Errorf(protocol.CodeUnauthorized, "invalid token")
+	}
+	name := strings.ToLower(hello.Subdomain)
 	if name == "" {
 		name = randomName()
 	}
-	t := newTunnel(name, session, s.log)
-	return t, s.registry.add(t)
-}
-
-// randomName returns 50 random bits, so collisions are not worth retrying and
-// names cannot be found by guessing.
-func randomName() string {
-	return strings.ToLower(rand.Text()[:10])
+	if err := validateName(name); err != nil {
+		return nil, err
+	}
+	t := newTunnel(tunnelConfig{
+		name:       name,
+		tokenID:    tokenID,
+		instance:   hello.Instance,
+		hostHeader: hello.HostHeader,
+		maxStreams: s.cfg.MaxStreamsPerTunnel,
+	}, session, s.log)
+	replaced, err := s.registry.claim(t)
+	if err != nil {
+		return nil, err
+	}
+	if replaced != nil {
+		_ = replaced.session.Close()
+	}
+	return t, nil
 }
