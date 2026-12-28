@@ -1,0 +1,36 @@
+package main
+
+import (
+	"flag"
+	"testing"
+)
+
+func TestFlagsOverrideEnvironment(t *testing.T) {
+	t.Setenv("BURROWD_MAX_STREAMS", "7")
+	t.Setenv("BURROWD_ADDR", ":1")
+	fs := flag.NewFlagSet("", flag.ContinueOnError)
+	streams := fs.Int("max-streams", 1, "")
+	addr := fs.String("addr", "", "")
+	if err := parse(fs, []string{"--addr", ":2"}); err != nil {
+		t.Fatal(err)
+	}
+	if *streams != 7 || *addr != ":2" {
+		t.Errorf("streams = %d, addr = %q", *streams, *addr)
+	}
+	t.Setenv("BURROWD_MAX_STREAMS", "many")
+	if err := parse(fs, nil); err == nil {
+		t.Error("invalid environment value accepted")
+	}
+}
+
+func TestValidDomain(t *testing.T) {
+	for d, want := range map[string]bool{
+		"example.com": true, "t.my-site.co.uk": true, "example.xn--p1ai": true,
+		"": false, "localhost": false, "https://example.com": false, "*.example.com": false,
+		"example.com:443": false, "10.0.0.1": false, "-a.com": false,
+	} {
+		if got := validDomain.MatchString(d); got != want {
+			t.Errorf("%q: got %v, want %v", d, got, want)
+		}
+	}
+}

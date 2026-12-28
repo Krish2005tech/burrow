@@ -9,17 +9,31 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
-	"time"
 
 	"burrow/internal/client"
 	"burrow/internal/config"
-	"burrow/internal/protocol"
 )
 
-const usage = `usage:
-  burrow login --server <url>
-  burrow http <port|host:port> [--subdomain name] [--host-header value] [--server url]`
+// version is set by the linker in release builds.
+var version = "dev"
+
+const usage = `burrow exposes a local port at a public URL.
+
+Usage:
+  burrow login --server URL       save the server and your token
+  burrow http PORT [flags]        open a tunnel to localhost:PORT
+  burrow http HOST:PORT [flags]   open a tunnel to another address
+  burrow version
+
+Example:
+  burrow http 3000 --subdomain xyz
+
+Run "burrow http --help" for its flags. BURROW_SERVER and BURROW_TOKEN override
+the saved configuration.
+`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -32,15 +46,21 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New(usage)
+		args = []string{"help"}
 	}
 	switch args[0] {
 	case "http":
 		return runHTTP(ctx, args[1:])
 	case "login":
 		return runLogin(args[1:])
+	case "version", "--version":
+		fmt.Println("burrow", version)
+		return nil
+	case "help", "--help", "-h":
+		fmt.Print(usage)
+		return nil
 	default:
-		return errors.New(usage)
+		return fmt.Errorf("unknown command %q; run: burrow help", args[0])
 	}
 }
 
@@ -58,29 +78,29 @@ func runHTTP(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(positional) != 1 {
-		return errors.New(usage)
+		return errors.New("usage: burrow http <port|host:port> [flags]")
 	}
 	if *server == "" || cfg.Token == "" {
 		return errors.New("not logged in; run: burrow login --server <url>")
 	}
-	local := localAddr(positional[0])
+	local, err := localAddr(positional[0])
+	if err != nil {
+		return err
+	}
+	out := newUI()
 	if *hostHeader == "rewrite" {
 		*hostHeader = local
 	}
 	c, err := client.New(client.Options{
-		ServerURL:   *server,
-		Token:       cfg.Token,
-		Subdomain:   *subdomain,
-		HostHeader:  *hostHeader,
-		LocalAddr:   local,
-		OnConnected: func(url string) { fmt.Printf("%s -> %s\n", url, local) },
-		OnDisconnected: func(err error, retryIn time.Duration) {
-			fmt.Fprintf(os.Stderr, "%v; retrying in %v\n", err, retryIn.Round(100*time.Millisecond))
-		},
-		OnRequest: func(ev protocol.RequestEvent) {
-			fmt.Printf("%s %s %d %v\n", ev.Method, ev.Path, ev.Status, ev.Duration.Round(time.Millisecond))
-		},
-		OnLocalError: func(err error) { fmt.Fprintln(os.Stderr, "local app unreachable:", err) },
+		ServerURL:      *server,
+		Token:          cfg.Token,
+		Subdomain:      *subdomain,
+		HostHeader:     *hostHeader,
+		LocalAddr:      local,
+		OnConnected:    func(url string) { out.connected(url, local) },
+		OnDisconnected: out.disconnected,
+		OnRequest:      out.request,
+		OnLocalError:   out.localError,
 	})
 	if err != nil {
 		return err
@@ -124,9 +144,16 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 
 // localAddr expands a bare port to localhost rather than 127.0.0.1, because
 // some dev servers, Vite among them, may listen only on ::1.
-func localAddr(arg string) string {
-	if _, _, err := net.SplitHostPort(arg); err == nil {
-		return arg
+func localAddr(arg string) (string, error) {
+	host, port := "localhost", arg
+	if strings.Contains(arg, ":") {
+		var err error
+		if host, port, err = net.SplitHostPort(arg); err != nil || host == "" {
+			return "", fmt.Errorf("invalid address %q, want a port or host:port", arg)
+		}
 	}
-	return net.JoinHostPort("localhost", arg)
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return "", fmt.Errorf("invalid port %q", port)
+	}
+	return net.JoinHostPort(host, port), nil
 }

@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      # Enables the certificate test, which is otherwise skipped.
+      - name: Install Pebble (ACME test CA)
+        if: runner.os == 'Linux'
+        run: |
+          go install github.com/letsencrypt/pebble/v2/cmd/pebble@v2.10.3
+          echo "PEBBLE=$(go env GOPATH)/bin/pebble" >> "$GITHUB_ENV"
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - name: go.mod is tidy
+        run: go mod tidy -diff
+      - name: systemd unit is valid
+        run: |
+          sudo useradd --system burrow
+          go build -o burrowd ./cmd/burrowd
+          sudo install burrowd /usr/local/bin/
+          systemd-analyze verify deploy/burrowd.service
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build --build-arg VERSION=ci -t burrowd .
+      - name: Image runs and can write its volume
+        run: |
+          docker run --rm burrowd version
+          docker run --rm -v data:/data burrowd token create | grep -q '^burrow_'
+          docker run --rm -v data:/data burrowd token list
+      - name: Compose file is valid
+        run: BURROWD_DOMAIN=example.com CLOUDFLARE_API_TOKEN=x docker compose config --quiet

@@ -121,6 +121,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	var err error
 	select {
 	case err = <-serveErr:
+		_ = srv.Close() // The listener failed; open connections would linger.
 	case <-ctx.Done():
 		// Tunnels stay up during the grace period, or the requests being
 		// drained would lose their backend.

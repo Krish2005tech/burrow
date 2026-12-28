@@ -24,6 +24,9 @@ import (
 	"burrow/internal/token"
 )
 
+// version is set by the linker in release builds.
+var version = "dev"
+
 const usage = `burrowd is the public side of burrow.
 
 Usage:
@@ -31,6 +34,7 @@ Usage:
   burrowd token create [--name NAME]   print a new client token, once
   burrowd token list                   list tokens by ID
   burrowd token revoke ID              delete a token
+  burrowd version
 
 Every flag can also be set in the environment: --data-dir is BURROWD_DATA_DIR.
 
@@ -43,10 +47,18 @@ func main() {
 	// A second signal should kill the process if draining takes too long.
 	context.AfterFunc(ctx, stop)
 
+	args := os.Args[1:]
+	command := ""
+	if len(args) > 0 {
+		command = args[0]
+	}
 	var err error
-	if args := os.Args[1:]; len(args) > 0 && args[0] == "token" {
+	switch command {
+	case "token":
 		err = runToken(args[1:])
-	} else {
+	case "version", "--version":
+		fmt.Println("burrowd", version)
+	default:
 		err = runServer(ctx, args)
 	}
 	if err != nil && !errors.Is(err, flag.ErrHelp) {
@@ -142,7 +154,7 @@ func runServer(ctx context.Context, args []string) error {
 			defer stop()
 		}
 	}
-	log.Info("listening", "addr", ln.Addr().String(), "domain", cfg.Domain)
+	log.Info("listening", "version", version, "addr", ln.Addr().String(), "domain", cfg.Domain)
 	return server.New(cfg).Serve(ctx, ln)
 }
 

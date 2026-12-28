@@ -2,6 +2,8 @@ module burrow
 
 go 1.26.0
 
+toolchain go1.26.12
+
 require (
 	github.com/caddyserver/certmagic v0.25.6
 	github.com/coder/websocket v1.8.17
