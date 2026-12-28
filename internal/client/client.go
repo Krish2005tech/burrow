@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -39,6 +40,8 @@ type Options struct {
 	// LocalAddr is the host:port that receives the traffic.
 	LocalAddr string
 	Wire      wire.Options
+	// HTTPClient dials the server. The default honours proxy variables.
+	HTTPClient *http.Client
 	// MinBackoff and MaxBackoff bound the reconnect delay. They default to
 	// 500ms and 30s.
 	MinBackoff, MaxBackoff time.Duration
@@ -186,7 +189,7 @@ func (c *Client) connect(ctx context.Context) (_ *yamux.Session, events *json.De
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
 
-	ws, resp, err := websocket.Dial(ctx, c.endpoint, nil)
+	ws, resp, err := websocket.Dial(ctx, c.endpoint, &websocket.DialOptions{HTTPClient: c.opts.HTTPClient})
 	if err != nil {
 		if resp != nil {
 			return nil, nil, fmt.Errorf("server answered %s, is this a burrow server?", resp.Status)

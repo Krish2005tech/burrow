@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
@@ -26,6 +27,8 @@ type Config struct {
 	// Dev also accepts clients on the bare domain, because tunnel.localhost
 	// does not resolve on every platform.
 	Dev bool
+	// TLSConfig enables HTTPS. Nil means plain HTTP.
+	TLSConfig *tls.Config
 	// Authenticate resolves a token to a stable, non-secret ID. Required.
 	Authenticate func(token string) (id string, ok bool, err error)
 
@@ -89,12 +92,17 @@ func setDefault[T int | time.Duration](v *T, def T) {
 // Serve handles connections on ln until ctx is cancelled, then shuts down
 // gracefully. It returns once every handler has finished.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
-	s.urlScheme = "http"
-	if _, port, err := net.SplitHostPort(ln.Addr().String()); err == nil && port != "80" {
+	scheme, defaultPort := "http", "80"
+	if s.cfg.TLSConfig != nil {
+		scheme, defaultPort = "https", "443"
+	}
+	s.urlScheme = scheme
+	if _, port, err := net.SplitHostPort(ln.Addr().String()); err == nil && port != defaultPort {
 		s.urlPort = ":" + port
 	}
 	srv := &http.Server{
 		Handler:           s,
+		TLSConfig:         s.cfg.TLSConfig,
 		ReadHeaderTimeout: s.cfg.HeaderTimeout,
 		MaxHeaderBytes:    s.cfg.MaxHeaderBytes,
 		// Applies only between requests on a kept-alive connection.
@@ -102,7 +110,13 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		ErrorLog:    slog.NewLogLogger(s.log.Handler(), slog.LevelDebug),
 	}
 	serveErr := make(chan error, 1)
-	go func() { serveErr <- srv.Serve(ln) }()
+	go func() {
+		if s.cfg.TLSConfig != nil {
+			serveErr <- srv.ServeTLS(ln, "", "")
+		} else {
+			serveErr <- srv.Serve(ln)
+		}
+	}()
 
 	var err error
 	select {

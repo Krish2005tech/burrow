@@ -1,0 +1,27 @@
+# Copy .env.example to .env and fill it in, then: docker compose up -d
+services:
+  burrowd:
+    build: .
+    image: burrowd
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      BURROWD_DOMAIN: ${BURROWD_DOMAIN:?set BURROWD_DOMAIN in .env}
+      BURROWD_ACME_EMAIL: ${BURROWD_ACME_EMAIL:-}
+      BURROWD_ACME_CA: ${BURROWD_ACME_CA:-}
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:?set CLOUDFLARE_API_TOKEN in .env}
+    volumes:
+      - burrow-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Lets the unprivileged user bind ports 80 and 443 without a capability.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: 0
+    # Must exceed --shutdown-grace, or draining requests get killed.
+    stop_grace_period: 20s
+
+volumes:
+  burrow-data:

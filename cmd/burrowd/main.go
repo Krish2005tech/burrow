@@ -2,21 +2,25 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
 	"burrow/internal/server"
+	"burrow/internal/tlscert"
 	"burrow/internal/token"
 )
 
@@ -58,7 +62,12 @@ func runServer(ctx context.Context, args []string) error {
 		fs.PrintDefaults()
 	}
 	dev := fs.Bool("dev", false, "serve plain HTTP on localhost")
-	addr := fs.String("addr", "127.0.0.1:8080", "listen `address`")
+	domain := fs.String("domain", "", "parent `domain` of all tunnels, e.g. example.com")
+	addr := fs.String("addr", "", "listen `address` (default :443, or 127.0.0.1:8080 with --dev)")
+	httpAddr := fs.String("http-addr", ":80", "`address` that redirects HTTP to HTTPS; empty disables it")
+	dnsProvider := fs.String("dns-provider", "cloudflare", "DNS `provider` for certificates: "+tlscert.Providers())
+	acmeEmail := fs.String("acme-email", "", "contact `email` given to the certificate authority")
+	acmeCA := fs.String("acme-ca", "", "ACME directory `url` (default Let's Encrypt)")
 	dataDir := dataDirFlag(fs)
 	maxTunnels := fs.Int("max-tunnels-per-token", 5, "open tunnels allowed per token")
 	maxStreams := fs.Int("max-streams-per-tunnel", 200, "concurrent requests allowed per tunnel")
@@ -72,8 +81,15 @@ func runServer(ctx context.Context, args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	if !*dev {
-		return errors.New("only --dev mode is implemented so far")
+	if *dev {
+		*domain = cmp.Or(*domain, "localhost")
+		*addr = cmp.Or(*addr, "127.0.0.1:8080")
+	} else {
+		*addr = cmp.Or(*addr, ":443")
+		*domain = strings.ToLower(*domain)
+		if !validDomain.MatchString(*domain) {
+			return fmt.Errorf("--domain must be a domain name such as example.com, got %q", *domain)
+		}
 	}
 
 	level := slog.LevelInfo
@@ -88,7 +104,7 @@ func runServer(ctx context.Context, args []string) error {
 		log.Warn("no tokens exist yet, so no client can connect; run: burrowd token create", "data_dir", *dataDir)
 	}
 	cfg := server.Config{
-		Domain:              "localhost",
+		Domain:              *domain,
 		Dev:                 *dev,
 		Authenticate:        tokens.Authenticate,
 		MaxTunnelsPerToken:  *maxTunnels,
@@ -102,8 +118,57 @@ func runServer(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	defer ln.Close()
+	if !*dev {
+		tlsConfig, stop, err := tlscert.Manage(ctx, tlscert.Options{
+			Domain:     *domain,
+			Email:      *acmeEmail,
+			CA:         *acmeCA,
+			Provider:   *dnsProvider,
+			StorageDir: filepath.Join(*dataDir, "certificates"),
+		})
+		if err != nil {
+			return err
+		}
+		defer stop()
+		cfg.TLSConfig = tlsConfig
+
+		if *httpAddr != "" {
+			_, port, _ := net.SplitHostPort(ln.Addr().String())
+			stop, err := startRedirect(*httpAddr, server.RedirectHTTPS(*domain, port), log)
+			if err != nil {
+				return err
+			}
+			defer stop()
+		}
+	}
 	log.Info("listening", "addr", ln.Addr().String(), "domain", cfg.Domain)
 	return server.New(cfg).Serve(ctx, ln)
+}
+
+var validDomain = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]*[a-z][a-z0-9-]*$`)
+
+func startRedirect(addr string, h http.Handler, log *slog.Logger) (stop func(), err error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("HTTP redirect: %w", err)
+	}
+	// Redirects take no time and carry no streams, so full timeouts are safe.
+	srv := &http.Server{
+		Handler:        h,
+		ReadTimeout:    5 * time.Second,
+		WriteTimeout:   5 * time.Second,
+		MaxHeaderBytes: 16 << 10,
+		ErrorLog:       slog.NewLogLogger(log.Handler(), slog.LevelDebug),
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			log.Error("HTTP redirect stopped", "err", err)
+		}
+	}()
+	return func() { _ = srv.Close(); <-done }, nil
 }
 
 func runToken(args []string) error {
