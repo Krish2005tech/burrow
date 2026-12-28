@@ -133,7 +133,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if isSubdomain {
 		if t, ok := s.registry.lookup(name); ok {
-			t.proxy.ServeHTTP(w, r)
+			t.serve(w, r)
 			return
 		}
 	}

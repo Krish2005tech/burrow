@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/yamux"
 )
@@ -34,7 +35,11 @@ func newTunnel(name string, session *yamux.Session, log *slog.Logger) *tunnel {
 			// Without this the transport would add its own Accept-Encoding and
 			// silently decompress what the app sent.
 			DisableCompression: true,
+			// Lets the app reject an upload before the visitor sends it.
+			ExpectContinueTimeout: time.Second,
 		},
+		// Buffering would hold back SSE and any other slowly produced response.
+		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			log.Debug("proxy error", "tunnel", name, "err", err)
 			writeError(w, r, http.StatusBadGateway, errorPage{
@@ -45,6 +50,16 @@ func newTunnel(name string, session *yamux.Session, log *slog.Logger) *tunnel {
 		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelDebug),
 	}
 	return t
+}
+
+func (t *tunnel) serve(w http.ResponseWriter, r *http.Request) {
+	if r.ProtoMajor == 1 && r.ContentLength != 0 {
+		// By default net/http consumes the request body before sending response
+		// headers, which breaks apps that answer while still reading. If this is
+		// unsupported we merely keep that default.
+		_ = http.NewResponseController(w).EnableFullDuplex()
+	}
+	t.proxy.ServeHTTP(&responseWriter{w}, r)
 }
 
 func rewrite(r *httputil.ProxyRequest) {
