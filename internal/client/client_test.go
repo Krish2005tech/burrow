@@ -26,12 +26,12 @@ func TestBackoff(t *testing.T) {
 
 func TestEndpointURL(t *testing.T) {
 	for in, want := range map[string]string{
-		"https://tunnel.example.com":      "wss://tunnel.example.com/connect",
-		"https://tunnel.example.com:8443": "wss://tunnel.example.com:8443/connect",
-		"tunnel.example.com":              "wss://tunnel.example.com/connect",
-		"wss://tunnel.example.com/":       "wss://tunnel.example.com/connect",
-		"http://localhost:8080":           "ws://localhost:8080/connect",
-		"http://[::1]:8080":               "ws://[::1]:8080/connect",
+		"https://tunnel.example.com":      "wss://tunnel.example.com/_burrow/connect",
+		"https://tunnel.example.com:8443": "wss://tunnel.example.com:8443/_burrow/connect",
+		"tunnel.example.com":              "wss://tunnel.example.com/_burrow/connect",
+		"wss://tunnel.example.com/":       "wss://tunnel.example.com/_burrow/connect",
+		"http://localhost:8080":           "ws://localhost:8080/_burrow/connect",
+		"http://[::1]:8080":               "ws://[::1]:8080/_burrow/connect",
 	} {
 		if got, err := endpointURL(in); err != nil || got != want {
 			t.Errorf("%q: got %q, %v; want %q", in, got, err, want)

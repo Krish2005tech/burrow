@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"burrow/internal/client"
+	"burrow/internal/protocol"
 	"burrow/internal/server"
 
 	"github.com/coder/websocket"
@@ -113,7 +114,7 @@ func TestTLS(t *testing.T) {
 	}
 
 	// Outside dev mode the bare domain must not accept clients.
-	req, _ := http.NewRequest("GET", "https://tunnel.burrow.test:"+port+"/connect", nil)
+	req, _ := http.NewRequest("GET", "https://tunnel.burrow.test:"+port+protocol.ConnectPath, nil)
 	req.Host = "burrow.test"
 	if resp, err := v.Do(req); err != nil {
 		t.Error(err)

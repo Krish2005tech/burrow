@@ -52,7 +52,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	stop := context.AfterFunc(s.ctx, func() { _ = session.Close() })
 	defer stop()
 
-	log := s.log.With("remote", r.RemoteAddr)
+	log := s.log.With("remote", s.visitorAddr(r))
 	control, hello, err := readHello(session)
 	if err != nil {
 		log.Info("handshake failed", "err", err)
@@ -139,12 +139,15 @@ func (s *Server) register(hello protocol.Hello, session *yamux.Session) (*tunnel
 	if !ok {
 		return nil, protocol.Errorf(protocol.CodeUnauthorized, "invalid token")
 	}
-	name := strings.ToLower(hello.Subdomain)
+	name := s.cfg.SingleHost // The requested name means nothing in this mode.
 	if name == "" {
-		name = randomName()
-	}
-	if err := validateName(name); err != nil {
-		return nil, err
+		name = strings.ToLower(hello.Subdomain)
+		if name == "" {
+			name = randomName()
+		}
+		if err := validateName(name); err != nil {
+			return nil, err
+		}
 	}
 	t := newTunnel(tunnelConfig{
 		name:       name,
@@ -152,6 +155,7 @@ func (s *Server) register(hello protocol.Hello, session *yamux.Session) (*tunnel
 		instance:   hello.Instance,
 		hostHeader: hello.HostHeader,
 		maxStreams: s.cfg.MaxStreamsPerTunnel,
+		forwarded:  s.setForwarded,
 	}, session, s.log)
 	replaced, err := s.registry.claim(t)
 	if err != nil {

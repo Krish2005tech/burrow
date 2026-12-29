@@ -42,7 +42,7 @@ func (r *registry) claim(t *tunnel) (replaced *tunnel, err error) {
 	defer r.mu.Unlock()
 	if old, taken := r.tunnels[t.name]; taken {
 		if old.tokenID != t.tokenID || old.instance == "" || old.instance != t.instance {
-			return nil, protocol.Errorf(protocol.CodeSubdomainInUse, "subdomain %q is already in use", t.name)
+			return nil, protocol.Errorf(protocol.CodeSubdomainInUse, "%s is already in use", t.name)
 		}
 		r.tunnels[t.name] = t
 		return old, nil

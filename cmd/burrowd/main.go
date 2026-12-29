@@ -77,7 +77,8 @@ func runServer(ctx context.Context, args []string) error {
 	}
 	dev := fs.Bool("dev", false, "serve plain HTTP on localhost")
 	domain := fs.String("domain", "", "parent `domain` of all tunnels, e.g. example.com")
-	addr := fs.String("addr", "", "listen `address` (default :443, or 127.0.0.1:8080 with --dev)")
+	singleHost := fs.String("single-host", "", "serve one tunnel at a time at this public `host`, behind a reverse proxy that handles HTTPS")
+	addr := fs.String("addr", "", "listen `address` (default :443, 127.0.0.1:8080 with --dev, or 127.0.0.1:8005 with --single-host)")
 	httpAddr := fs.String("http-addr", ":80", "`address` that redirects HTTP to HTTPS; empty disables it")
 	dnsProvider := fs.String("dns-provider", "cloudflare", "DNS `provider` for certificates: "+tlscert.Providers())
 	acmeEmail := fs.String("acme-email", "", "contact `email` given to the certificate authority")
@@ -95,10 +96,21 @@ func runServer(ctx context.Context, args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	if *dev {
+	*singleHost = strings.ToLower(*singleHost)
+	switch {
+	case *singleHost != "":
+		if *dev || *domain != "" {
+			return errors.New("--single-host cannot be combined with --dev or --domain")
+		}
+		// localhost is for trying this mode without a proxy.
+		if *singleHost != "localhost" && !validDomain.MatchString(*singleHost) {
+			return fmt.Errorf("--single-host must be a host name such as tunnel.example.com, got %q", *singleHost)
+		}
+		*addr = cmp.Or(*addr, "127.0.0.1:8005")
+	case *dev:
 		*domain = cmp.Or(*domain, "localhost")
 		*addr = cmp.Or(*addr, "127.0.0.1:8080")
-	} else {
+	default:
 		*addr = cmp.Or(*addr, ":443")
 		*domain = strings.ToLower(*domain)
 		if !validDomain.MatchString(*domain) {
@@ -120,6 +132,7 @@ func runServer(ctx context.Context, args []string) error {
 	cfg := server.Config{
 		Domain:              *domain,
 		Dev:                 *dev,
+		SingleHost:          *singleHost,
 		Tokens:              tokens,
 		MaxTunnelsPerToken:  *maxTunnels,
 		MaxStreamsPerTunnel: *maxStreams,
@@ -133,7 +146,11 @@ func runServer(ctx context.Context, args []string) error {
 		return err
 	}
 	defer ln.Close()
-	if !*dev {
+	if *singleHost != "" {
+		if a, ok := ln.Addr().(*net.TCPAddr); ok && !a.IP.IsLoopback() {
+			log.Warn("listening beyond localhost: tokens travel unencrypted and visitor addresses can be forged unless only the proxy can connect", "addr", a.String())
+		}
+	} else if !*dev {
 		tlsConfig, stop, err := tlscert.Manage(ctx, tlscert.Options{
 			Domain:     *domain,
 			Email:      *acmeEmail,
@@ -156,7 +173,7 @@ func runServer(ctx context.Context, args []string) error {
 			defer stop()
 		}
 	}
-	log.Info("listening", "version", version, "addr", ln.Addr().String(), "domain", cfg.Domain)
+	log.Info("listening", "version", version, "addr", ln.Addr().String(), "domain", cmp.Or(cfg.SingleHost, cfg.Domain))
 	return server.New(cfg).Serve(ctx, ln)
 }
 

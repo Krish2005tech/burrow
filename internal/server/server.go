@@ -28,6 +28,11 @@ type Config struct {
 	// Dev also accepts clients on the bare domain, because tunnel.localhost
 	// does not resolve on every platform.
 	Dev bool
+	// SingleHost, if set, replaces Domain: there is one public address, and
+	// whichever tunnel is live has it. The server then expects to sit behind a
+	// reverse proxy that terminates HTTPS and sets Host and X-Real-IP, so it
+	// must not be reachable in any other way.
+	SingleHost string
 	// TLSConfig enables HTTPS. Nil means plain HTTP.
 	TLSConfig *tls.Config
 	// Tokens decides who may open tunnels. Required.
@@ -68,6 +73,7 @@ type Server struct {
 
 func New(cfg Config) *Server {
 	cfg.Domain = strings.ToLower(strings.Trim(cfg.Domain, "."))
+	cfg.SingleHost = strings.ToLower(cfg.SingleHost)
 	setDefault(&cfg.MaxTunnelsPerToken, 5)
 	setDefault(&cfg.MaxStreamsPerTunnel, 200)
 	setDefault(&cfg.MaxHeaderBytes, 64<<10)
@@ -164,16 +170,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.handlers.Done()
 
 	host := normalizeHost(r.Host)
-	name, isSubdomain := strings.CutSuffix(host, "."+s.cfg.Domain)
+	name, hasTunnel, isControl := s.route(host)
 	// Routing is by hand because http.ServeMux would redirect paths it
 	// considers unclean, and those belong to the app behind the tunnel.
-	if (isSubdomain && name == tunnelHost) || (s.cfg.Dev && host == s.cfg.Domain) {
-		if r.URL.Path == protocol.ConnectPath {
-			s.handleConnect(w, r)
-			return
-		}
+	if isControl && strings.HasPrefix(r.URL.Path, protocol.ControlPrefix) {
+		s.serveControl(w, r)
+		return
 	}
-	if isSubdomain {
+	if hasTunnel {
 		if t, ok := s.registry.lookup(name); ok {
 			t.serve(w, r)
 			return
@@ -185,6 +189,39 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// route tells which tunnel a public host belongs to, and whether clients may
+// connect there.
+func (s *Server) route(host string) (name string, hasTunnel, isControl bool) {
+	if s.cfg.SingleHost != "" {
+		ok := host == s.cfg.SingleHost
+		return host, ok, ok
+	}
+	name, hasTunnel = strings.CutSuffix(host, "."+s.cfg.Domain)
+	return name, hasTunnel, (hasTunnel && name == tunnelHost) || (s.cfg.Dev && host == s.cfg.Domain)
+}
+
+func (s *Server) serveControl(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case protocol.ConnectPath:
+		s.handleConnect(w, r)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// visitorAddr returns the address a request came from.
+func (s *Server) visitorAddr(r *http.Request) string {
+	if s.cfg.SingleHost != "" {
+		if ip := net.ParseIP(r.Header.Get("X-Real-Ip")); ip != nil {
+			return ip.String()
+		}
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
 func normalizeHost(hostport string) string {
 	host := hostport
 	if h, _, err := net.SplitHostPort(hostport); err == nil {
@@ -194,5 +231,8 @@ func normalizeHost(hostport string) string {
 }
 
 func (s *Server) publicURL(name string) string {
+	if s.cfg.SingleHost != "" {
+		return "https://" + s.cfg.SingleHost
+	}
 	return s.urlScheme + "://" + name + "." + s.cfg.Domain + s.urlPort
 }

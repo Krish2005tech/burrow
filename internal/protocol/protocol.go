@@ -14,8 +14,13 @@ import (
 // Version is bumped on incompatible changes to the handshake or stream usage.
 const Version = 1
 
+// ControlPrefix starts every path the server keeps for itself. In single-host
+// mode the tunnelled app shares the address, so the name has to be one that no
+// app is likely to use.
+const ControlPrefix = "/_burrow/"
+
 // ConnectPath is the server's WebSocket endpoint.
-const ConnectPath = "/connect"
+const ConnectPath = ControlPrefix + "connect"
 
 // MaxHelloBytes bounds what an as yet unauthenticated peer can make the server
 // buffer.

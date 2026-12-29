@@ -29,6 +29,7 @@ type tunnelConfig struct {
 	name, tokenID, instance string
 	hostHeader              string
 	maxStreams              int
+	forwarded               func(*httputil.ProxyRequest)
 }
 
 func newTunnel(cfg tunnelConfig, session *yamux.Session, log *slog.Logger) *tunnel {
@@ -44,6 +45,7 @@ func newTunnel(cfg tunnelConfig, session *yamux.Session, log *slog.Logger) *tunn
 	t.proxy = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			rewrite(r)
+			cfg.forwarded(r)
 			if cfg.hostHeader != "" {
 				r.Out.Host = cfg.hostHeader
 			}
@@ -145,5 +147,14 @@ func rewrite(r *httputil.ProxyRequest) {
 	}
 	r.Out.Header.Del("Forwarded")
 	r.Out.Header.Del("X-Real-Ip")
+}
+
+// setForwarded tells the app who the visitor is and which URL they used.
+func (s *Server) setForwarded(r *httputil.ProxyRequest) {
 	r.SetXForwarded()
+	if s.cfg.SingleHost != "" {
+		// The connection itself comes from the reverse proxy in front.
+		r.Out.Header.Set("X-Forwarded-For", s.visitorAddr(r.In))
+		r.Out.Header.Set("X-Forwarded-Proto", "https")
+	}
 }
