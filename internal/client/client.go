@@ -174,7 +174,7 @@ func isFatal(err error, connectedBefore bool) bool {
 	switch refusal.Code {
 	case protocol.CodeInternal:
 		return false
-	case protocol.CodeSubdomainInUse, protocol.CodeTooManyTunnels:
+	case protocol.CodeSubdomainInUse, protocol.CodeTooManyTunnels, protocol.CodeOwnerActive:
 		// On first connect the user should hear about it. Later, the name was
 		// ours a moment ago and may well become free again.
 		return !connectedBefore

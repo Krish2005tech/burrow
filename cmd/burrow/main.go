@@ -26,10 +26,14 @@ Usage:
   burrow login --server URL       save the server and your token
   burrow http PORT [flags]        open a tunnel to localhost:PORT
   burrow http HOST:PORT [flags]   open a tunnel to another address
+  burrow guest create [--time 1h] make a token that lends the server to a friend
+  burrow guest status             show who is live and the time left
+  burrow guest revoke             cancel the guest token and cut its tunnel
   burrow version
 
-Example:
-  burrow http 3000 --subdomain xyz
+Examples:
+  burrow http 3000
+  burrow http 3000 --server URL --guest --token TOKEN    (as a guest)
 
 Run "burrow http --help" for its flags. BURROW_SERVER and BURROW_TOKEN override
 the saved configuration.
@@ -51,6 +55,8 @@ func run(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "http":
 		return runHTTP(ctx, args[1:])
+	case "guest":
+		return runGuest(ctx, args[1:])
 	case "login":
 		return runLogin(args[1:])
 	case "version", "--version":
@@ -70,7 +76,9 @@ func runHTTP(ctx context.Context, args []string) error {
 		return err
 	}
 	fs := flag.NewFlagSet("burrow http", flag.ContinueOnError)
-	subdomain := fs.String("subdomain", "", "requested subdomain `name` (default random)")
+	subdomain := fs.String("subdomain", "", "requested subdomain `name` (default random; ignored by single-host servers)")
+	guest := fs.Bool("guest", false, "connect with a guest token instead of your saved login")
+	guestToken := fs.String("token", "", "guest `token`, with --guest")
 	server := fs.String("server", cfg.Server, "server `url`")
 	hostHeader := fs.String("host-header", "", "Host header `value` sent to the local app; \"rewrite\" uses the local address")
 	positional, err := parseInterspersed(fs, args)
@@ -79,6 +87,15 @@ func runHTTP(ctx context.Context, args []string) error {
 	}
 	if len(positional) != 1 {
 		return errors.New("usage: burrow http <port|host:port> [flags]")
+	}
+	if *guest != (*guestToken != "") {
+		return errors.New("--guest and --token go together; to save your own token, run: burrow login --server <url>")
+	}
+	if *guest {
+		if *server == "" {
+			return errors.New("a guest needs --server <url>")
+		}
+		cfg.Token = *guestToken
 	}
 	if *server == "" || cfg.Token == "" {
 		return errors.New("not logged in; run: burrow login --server <url>")

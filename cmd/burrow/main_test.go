@@ -55,3 +55,33 @@ func TestRequestLine(t *testing.T) {
 		t.Error("escape sequence reached the terminal")
 	}
 }
+
+func TestGuestFlags(t *testing.T) {
+	t.Setenv("BURROW_SERVER", "https://tunnel.example.com")
+	t.Setenv("BURROW_TOKEN", "burrow_mine")
+	for _, args := range [][]string{
+		{"3000", "--guest"},             // Must not fall back to the saved token.
+		{"3000", "--token", "burrow_x"}, // Must not be mistaken for a login.
+	} {
+		if err := runHTTP(t.Context(), args); err == nil || !strings.Contains(err.Error(), "go together") {
+			t.Errorf("%v: got %v", args, err)
+		}
+	}
+	if err := runGuest(t.Context(), []string{"create", "--time", "soon"}); err == nil {
+		t.Error("invalid time accepted")
+	}
+}
+
+func TestGuestOutput(t *testing.T) {
+	now := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+	var buf bytes.Buffer
+	printInvite(&buf, "https://t.example.com", protocol.GuestReply{Token: "burrow_x", Expires: now})
+	if want := "burrow http 3000 --server https://t.example.com --guest --token burrow_x\n"; !strings.Contains(buf.String(), want) {
+		t.Errorf("invite lacks the command:\n%s", buf.String())
+	}
+	buf.Reset()
+	printStatus(&buf, protocol.GuestReply{Expires: now.Add(90 * time.Minute), GuestLive: true}, now)
+	if out := buf.String(); !strings.Contains(out, "your guest") || !strings.Contains(out, "1h30m0s left") {
+		t.Errorf("status = %q", out)
+	}
+}

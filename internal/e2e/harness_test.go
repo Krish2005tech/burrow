@@ -41,6 +41,7 @@ func checkLeaks(t *testing.T) {
 type testServer struct {
 	addr   string
 	tokens *token.Store
+	dir    string       // Where tokens keeps its files.
 	token  string       // Accepted by the server.
 	stop   func() error // Shuts down and returns Serve's error. Idempotent.
 }
@@ -51,7 +52,8 @@ func startServer(t *testing.T, edit ...func(*server.Config)) *testServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tokens := token.NewStore(t.TempDir())
+	dir := t.TempDir()
+	tokens := token.NewStore(dir)
 	tok, _, err := tokens.Create("test")
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +69,7 @@ func startServer(t *testing.T, edit ...func(*server.Config)) *testServer {
 		defer close(done)
 		serveErr = server.New(cfg).Serve(ctx, ln)
 	}()
-	s := &testServer{addr: ln.Addr().String(), tokens: tokens, token: tok}
+	s := &testServer{addr: ln.Addr().String(), tokens: tokens, dir: dir, token: tok}
 	s.stop = func() error {
 		cancel()
 		select {
