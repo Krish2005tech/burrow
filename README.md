@@ -1,10 +1,11 @@
 # burrow
 
-Expose a local port at a public HTTPS URL, through a server you run yourself.
+Put a port on your computer at a public HTTPS address, through a server you run
+yourself. A small, self-hosted ngrok.
 
 ```console
-$ burrow http 3000 --subdomain xyz
-online   https://xyz.example.com -> localhost:3000
+$ burrow http 3000
+online   https://tunnel.example.com -> localhost:3000
 14:02:11  GET     200    12.3ms  /
 14:02:11  GET     304     2.1ms  /assets/app.js
 14:02:15  POST    201    48.0ms  /api/orders
@@ -12,48 +13,184 @@ online   https://xyz.example.com -> localhost:3000
 
 - Works behind NAT and firewalls: the client only dials out, over one WebSocket.
 - Carries concurrent requests, streamed bodies, Server-Sent Events and WebSockets.
-- Issues and renews its own wildcard certificate.
 - Reconnects by itself and keeps its URL.
+- Lends your address to a friend with a token that expires.
 
-## How it works
+## The two parts
 
-```mermaid
-flowchart LR
-    V[Visitor] -- "https://xyz.example.com" --> R
-    subgraph VPS [burrowd on your VPS]
-        R[Host lookup in registry] --> P[ReverseProxy]
-    end
-    subgraph Laptop [Your machine, behind NAT]
-        C[burrow client] -- TCP --> A[Local app :3000]
-    end
-    P == "one yamux stream per request" ==> C
-    C -. "dials wss://tunnel.example.com/_burrow/connect" .-> VPS
+| | Program | Runs on | Set up |
+| --- | --- | --- | --- |
+| **Server** | `burrowd` | a Linux server with a public IP address | once |
+| **Client** | `burrow` | your computer (Windows, macOS or Linux) | once, then `burrow http PORT` |
+
+There are two ways to run the server:
+
+| | One address | Wildcard domain |
+| --- | --- | --- |
+| URLs | always `https://tunnel.example.com` | `https://<any name>.example.com` |
+| Tunnels at a time | one | many |
+| Ports 80 and 443 | shared with other sites, through nginx | must be free |
+| DNS | any provider, one record | Cloudflare, wildcard record and API token |
+| Guide | [Setup](#setup), below | [Wildcard domain](#alternative-a-wildcard-domain) |
+
+If you are unsure, take **one address**. To look around first without a server or
+domain, [try it on one computer](#try-it-on-one-computer).
+
+## Setup
+
+You need:
+
+- a Linux server with systemd that you can reach over SSH; these commands are for
+  Ubuntu or Debian
+- a domain name whose DNS records you can edit
+- [Go](https://go.dev/dl/) 1.21 or newer on your computer, not on the server; it
+  downloads the exact version burrow needs
+
+`tunnel.example.com` stands for your own address throughout, and `you@server` for
+your SSH login. Clone this repository and open a terminal in it.
+
+### Part 1: the server
+
+**1. Point your address at the server.** At your DNS provider, add an `A` record
+for `tunnel.example.com` with the server's IPv4 address. On Cloudflare, set it to
+*DNS only* (grey cloud).
+
+**2. Open ports 80 and 443** in the server's firewall. Many cloud providers have a
+second firewall in their web console. Leave port 8005 closed; only nginx uses it.
+
+**3. Build the server program** on your computer. If `ssh you@server uname -m`
+prints `aarch64`, use `arm64` instead of `amd64`.
+
+```sh
+# macOS, Linux, Git Bash
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o burrowd ./cmd/burrowd
 ```
 
-1. The client opens a WebSocket to `tunnel.<domain>/_burrow/connect` and runs
-   [yamux](https://github.com/hashicorp/yamux) over it, which multiplexes many
-   streams over that one connection.
-2. On the first stream it sends a JSON handshake with the protocol version, its
-   token and the subdomain it wants. The server answers with the public URL or a
-   typed error. The stream stays open and carries the live request log.
-3. For each public request the server finds the tunnel by `Host` header, opens a
-   new stream and proxies the request over it. The client connects that stream to
-   the local port and copies bytes, without looking at them.
+```powershell
+# Windows PowerShell
+$env:CGO_ENABLED="0"; $env:GOOS="linux"; $env:GOARCH="amd64"
+go build -o burrowd ./cmd/burrowd
+$env:CGO_ENABLED=""; $env:GOOS=""; $env:GOARCH=""    # back to normal builds
+```
 
-| Path | Contents |
+**4. Copy it to the server** with its two configuration files, then log in:
+
+```sh
+scp burrowd deploy/single-host/burrowd.service deploy/single-host/nginx.conf you@server:
+ssh you@server
+```
+
+Everything up to step 8 happens on the server.
+
+**5. Put your address into both files.** Change the first line to yours:
+
+```sh
+ADDRESS=tunnel.example.com
+sed -i "s/tunnel\.example\.com/$ADDRESS/g" burrowd.service nginx.conf
+```
+
+**6. Install and start burrowd:**
+
+```sh
+sudo useradd --system --shell /usr/sbin/nologin burrow
+sudo install -m 755 burrowd /usr/local/bin/
+sudo install -m 644 burrowd.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now burrowd
+systemctl status burrowd --no-pager    # should say "active (running)"
+```
+
+**7. Set up nginx and HTTPS:**
+
+```sh
+sudo apt install -y nginx certbot python3-certbot-nginx
+sudo install -m 644 nginx.conf "/etc/nginx/sites-available/$ADDRESS"
+sudo ln -s "/etc/nginx/sites-available/$ADDRESS" /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d "$ADDRESS" --redirect
+```
+
+**8. Create your token.** It is shown only once, so copy it now:
+
+```sh
+sudo -u burrow burrowd token create --name laptop --data-dir /var/lib/burrow
+```
+
+Open your address in a browser. "Tunnel not found" means that the server is ready.
+
+### Part 2: the client
+
+On your computer, in this repository:
+
+```sh
+go install ./cmd/burrow
+burrow login --server https://tunnel.example.com    # paste the token from step 8
+```
+
+If `burrow` is not found, add Go's program folder to your `PATH`: the `bin` folder
+inside the one that `go env GOPATH` prints.
+
+Now start any app, say on port 3000, and run:
+
+```sh
+burrow http 3000
+```
+
+It is live at your address, for anyone, until you press Ctrl+C. To show another
+port, stop and run it again with that port. For a frontend with a separate
+backend, tunnel the frontend and let its dev server proxy the API.
+
+### Lend it to a friend
+
+While you are not using your address, a friend can. You make them a token:
+
+```sh
+burrow guest create              # lasts 1 hour
+burrow guest create --time 5h    # from 1m up to 24h
+```
+
+This prints the command to send them, which looks like this:
+
+```sh
+burrow http 3000 --server https://tunnel.example.com --guest --token burrow_...
+```
+
+They need only the client and no login. Either they run `go install` as in part 2,
+or you build it for them, for example with `GOOS=darwin GOARCH=arm64 go build
+./cmd/burrow` for a recent Mac.
+
+```sh
+burrow guest status    # who is live, and how long the token still lasts
+burrow guest revoke    # cuts them off
+```
+
+- You always win: connecting while the guest is live replaces their tunnel. Their
+  client keeps trying and comes back when you stop.
+- When a guest token expires or is revoked, its live tunnel is cut too.
+- There is one guest token at a time. A new one cancels the old one.
+
+### If something does not work
+
+| You see | Likely cause |
 | --- | --- |
-| `cmd/burrow`, `cmd/burrowd` | command-line front ends |
-| `internal/protocol` | handshake messages and error codes |
-| `internal/wire` | WebSocket to yamux, shared by both sides |
-| `internal/server` | registry, handshake, proxying, limits, error pages |
-| `internal/client` | dialing, reconnecting, piping to the local app |
-| `internal/token`, `internal/config`, `internal/tlscert` | tokens, client config, certificates |
-| `internal/e2e` | tests with server, client and app in one process |
+| `502 Bad Gateway` from nginx | burrowd is not running: `sudo journalctl -u burrowd -n 50` |
+| "Tunnel not found" | the server is fine, but no client is connected |
+| "The local app is not responding" | nothing runs on the port you gave to `burrow http` |
+| `is this a burrow server?` | wrong `--server` address, or nginx does not forward to burrowd |
+| `invalid token` | log in again; if the token is lost, repeat step 8 with `--replace` |
+| `... is already in use` | another `burrow` with the same token is running; stop it |
+| certbot fails | the DNS record or port 80; `nslookup tunnel.example.com` must show your server |
+| "Blocked request" from Vite | add `--host-header rewrite` |
 
-## Quickstart: try it locally
+**To update,** repeat step 3 and copy `burrowd` over, then on the server run
+`sudo install -m 755 burrowd /usr/local/bin/ && sudo systemctl restart burrowd`.
+Update the client with `go install ./cmd/burrow`.
 
-You need Go 1.26 or newer (Go 1.21+ downloads it automatically). No domain or
-certificate is needed with `--dev`.
+Paths under `/_burrow/` belong to burrow. All others reach your app.
+
+## Try it on one computer
+
+No server, domain or certificate is needed with `--dev`.
 
 ```sh
 go build -o bin/ ./cmd/...
@@ -73,55 +210,10 @@ Open <http://xyz.localhost:8080>. Chrome and Firefox resolve `*.localhost`
 themselves. If another tool does not, set the header by hand:
 `curl -H 'Host: xyz.localhost' http://localhost:8080/`.
 
-## Run it at one address, behind nginx
+## Alternative: a wildcard domain
 
-The simplest setup for personal use: one public address, say
-`tunnel.example.com`, shows whichever port you are serving. A friend can use it
-while you do not. nginx keeps ports 80 and 443, so other sites on the server are
-not affected, and there is no wildcard record or DNS API token.
-
-```sh
-# DNS: an A record for tunnel.example.com with the server's address, DNS only.
-
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o burrowd ./cmd/burrowd
-# copy burrowd and deploy/single-host/ to the server, put your host name in both
-# files, then there:
-
-sudo useradd --system --shell /usr/sbin/nologin burrow
-sudo install -m 755 burrowd /usr/local/bin/
-sudo install -m 644 burrowd.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now burrowd
-sudo -u burrow burrowd token create --name laptop --data-dir /var/lib/burrow
-
-sudo install -m 644 nginx.conf /etc/nginx/sites-available/tunnel.example.com
-sudo ln -s /etc/nginx/sites-available/tunnel.example.com /etc/nginx/sites-enabled/
-sudo nginx -t && sudo systemctl reload nginx
-sudo certbot --nginx -d tunnel.example.com --redirect
-```
-
-On your computer:
-
-```sh
-burrow login --server https://tunnel.example.com   # once; paste the token
-burrow http 3000                                   # Ctrl+C, then another port, to switch
-```
-
-To lend it to a friend:
-
-```sh
-burrow guest create --time 5h    # prints the command to send them; 1h by default, 24h at most
-burrow guest status              # who is live, and how long the token still lasts
-burrow guest revoke              # cuts them off
-```
-
-- You always win: connecting while the guest is live replaces their tunnel. Their
-  client keeps trying and comes back when you stop.
-- When a guest token expires or is revoked, its live tunnel is cut too.
-- There is one guest token at a time. A new one cancels the old one.
-- Paths under `/_burrow/` belong to burrow. All others reach your app.
-
-## Run it on a VPS with a wildcard domain
+Here every tunnel gets its own name, several can be live at once, and burrowd
+handles HTTPS itself, with a wildcard certificate that it issues and renews.
 
 You need a VPS with ports 80 and 443 free, and a domain whose DNS is hosted at
 Cloudflare. For another DNS host see [Other DNS providers](#other-dns-providers).
@@ -173,6 +265,8 @@ sudo -u burrow burrowd token create --name laptop --data-dir /var/lib/burrow
 
 ### 3. Connect
 
+Install the client as in [part 2](#part-2-the-client), then:
+
 ```sh
 burrow login --server https://tunnel.example.com
 burrow http 3000 --subdomain xyz
@@ -181,6 +275,44 @@ burrow http 3000 --subdomain xyz
 If the certificate does not arrive, set `BURROWD_ACME_CA` to the staging URL from
 `.env.example` while you investigate, so that failed attempts do not use up Let's
 Encrypt's rate limits. Failures are retried automatically.
+
+## How it works
+
+This shows the wildcard setup. With one address, nginx sits in front of burrowd and
+there is a single tunnel, but the rest is the same.
+
+```mermaid
+flowchart LR
+    V[Visitor] -- "https://xyz.example.com" --> R
+    subgraph VPS [burrowd on your VPS]
+        R[Host lookup in registry] --> P[ReverseProxy]
+    end
+    subgraph Laptop [Your machine, behind NAT]
+        C[burrow client] -- TCP --> A[Local app :3000]
+    end
+    P == "one yamux stream per request" ==> C
+    C -. "dials wss://tunnel.example.com/_burrow/connect" .-> VPS
+```
+
+1. The client opens a WebSocket to `tunnel.<domain>/_burrow/connect` and runs
+   [yamux](https://github.com/hashicorp/yamux) over it, which multiplexes many
+   streams over that one connection.
+2. On the first stream it sends a JSON handshake with the protocol version, its
+   token and the subdomain it wants. The server answers with the public URL or a
+   typed error. The stream stays open and carries the live request log.
+3. For each public request the server finds the tunnel by `Host` header, opens a
+   new stream and proxies the request over it. The client connects that stream to
+   the local port and copies bytes, without looking at them.
+
+| Path | Contents |
+| --- | --- |
+| `cmd/burrow`, `cmd/burrowd` | command-line front ends |
+| `internal/protocol` | handshake messages and error codes |
+| `internal/wire` | WebSocket to yamux, shared by both sides |
+| `internal/server` | registry, handshake, proxying, limits, error pages |
+| `internal/client` | dialing, reconnecting, piping to the local app |
+| `internal/token`, `internal/config`, `internal/tlscert` | tokens, client config, certificates |
+| `internal/e2e` | tests with server, client and app in one process |
 
 ## Reference
 
