@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode"
 
-	"burrow/internal/protocol"
+	"github.com/krish2005tech/burrow/internal/protocol"
 
 	"golang.org/x/term"
 )

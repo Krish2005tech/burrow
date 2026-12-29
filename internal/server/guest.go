@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"burrow/internal/protocol"
-	"burrow/internal/token"
+	"github.com/krish2005tech/burrow/internal/protocol"
+	"github.com/krish2005tech/burrow/internal/token"
 )
 
 // serveGuest lets the owner lend the server out: POST makes a guest token, GET

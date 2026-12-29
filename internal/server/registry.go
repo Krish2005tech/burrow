@@ -3,7 +3,7 @@ package server
 import (
 	"sync"
 
-	"burrow/internal/protocol"
+	"github.com/krish2005tech/burrow/internal/protocol"
 )
 
 // registry maps subdomains to live tunnels. Lookups happen on every public

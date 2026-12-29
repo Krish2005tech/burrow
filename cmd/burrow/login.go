@@ -9,8 +9,8 @@ import (
 	"os"
 	"strings"
 
-	"burrow/internal/client"
-	"burrow/internal/config"
+	"github.com/krish2005tech/burrow/internal/client"
+	"github.com/krish2005tech/burrow/internal/config"
 
 	"golang.org/x/term"
 )

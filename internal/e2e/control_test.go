@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"burrow/internal/client"
-	"burrow/internal/protocol"
-	"burrow/internal/server"
-	"burrow/internal/wire"
+	"github.com/krish2005tech/burrow/internal/client"
+	"github.com/krish2005tech/burrow/internal/protocol"
+	"github.com/krish2005tech/burrow/internal/server"
+	"github.com/krish2005tech/burrow/internal/wire"
 )
 
 func hello(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "hello") }

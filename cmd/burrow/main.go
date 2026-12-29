@@ -13,8 +13,8 @@ import (
 	"strings"
 	"syscall"
 
-	"burrow/internal/client"
-	"burrow/internal/config"
+	"github.com/krish2005tech/burrow/internal/client"
+	"github.com/krish2005tech/burrow/internal/config"
 )
 
 // version is set by the linker in release builds.

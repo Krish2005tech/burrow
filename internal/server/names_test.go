@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"burrow/internal/protocol"
+	"github.com/krish2005tech/burrow/internal/protocol"
 )
 
 func TestValidateName(t *testing.T) {

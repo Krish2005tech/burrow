@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"burrow/internal/protocol"
+	"github.com/krish2005tech/burrow/internal/protocol"
 )
 
 func TestParseInterspersed(t *testing.T) {

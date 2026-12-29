@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"burrow/internal/client"
-	"burrow/internal/server"
-	"burrow/internal/token"
+	"github.com/krish2005tech/burrow/internal/client"
+	"github.com/krish2005tech/burrow/internal/server"
+	"github.com/krish2005tech/burrow/internal/token"
 )
 
 const waitLimit = 10 * time.Second

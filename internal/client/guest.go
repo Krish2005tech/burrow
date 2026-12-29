@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"time"
 
-	"burrow/internal/protocol"
+	"github.com/krish2005tech/burrow/internal/protocol"
 )
 
 // GuestStatus asks the server about the guest token.

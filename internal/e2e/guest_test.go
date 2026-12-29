@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"burrow/internal/client"
-	"burrow/internal/protocol"
-	"burrow/internal/token"
+	"github.com/krish2005tech/burrow/internal/client"
+	"github.com/krish2005tech/burrow/internal/protocol"
+	"github.com/krish2005tech/burrow/internal/token"
 )
 
 func saying(t *testing.T, what string) string {

@@ -47,7 +47,10 @@ You need:
   downloads the exact version burrow needs
 
 `tunnel.example.com` stands for your own address throughout, and `you@server` for
-your SSH login. Clone this repository and open a terminal in it.
+your SSH login.
+
+Only want to use a server that a friend runs? Skip to
+[part 2](#part-2-the-client).
 
 ### Part 1: the server
 
@@ -58,7 +61,14 @@ for `tunnel.example.com` with the server's IPv4 address. On Cloudflare, set it t
 **2. Open ports 80 and 443** in the server's firewall. Many cloud providers have a
 second firewall in their web console. Leave port 8005 closed; only nginx uses it.
 
-**3. Build the server program** on your computer. If `ssh you@server uname -m`
+**3. Get the code and build the server program** on your computer:
+
+```sh
+git clone https://github.com/krish2005tech/burrow.git
+cd burrow
+```
+
+If `ssh you@server uname -m`
 prints `aarch64`, use `arm64` instead of `amd64`.
 
 ```sh
@@ -120,10 +130,11 @@ Open your address in a browser. "Tunnel not found" means that the server is read
 
 ### Part 2: the client
 
-On your computer, in this repository:
+On your computer, with [Go](https://go.dev/dl/) installed. You do not need to clone
+anything for this part:
 
 ```sh
-go install ./cmd/burrow
+go install github.com/krish2005tech/burrow/cmd/burrow@latest
 burrow login --server https://tunnel.example.com    # paste the token from step 8
 ```
 
@@ -155,9 +166,14 @@ This prints the command to send them, which looks like this:
 burrow http 3000 --server https://tunnel.example.com --guest --token burrow_...
 ```
 
-They need only the client and no login. Either they run `go install` as in part 2,
-or you build it for them, for example with `GOOS=darwin GOARCH=arm64 go build
-./cmd/burrow` for a recent Mac.
+They need only the client, and no login:
+
+```sh
+go install github.com/krish2005tech/burrow/cmd/burrow@latest
+```
+
+If they do not have Go, build it for them in your clone, for example with
+`GOOS=darwin GOARCH=arm64 go build ./cmd/burrow` for a recent Mac.
 
 ```sh
 burrow guest status    # who is live, and how long the token still lasts
@@ -182,15 +198,18 @@ burrow guest revoke    # cuts them off
 | certbot fails | the DNS record or port 80; `nslookup tunnel.example.com` must show your server |
 | "Blocked request" from Vite | add `--host-header rewrite` |
 
-**To update,** repeat step 3 and copy `burrowd` over, then on the server run
+**To update the server,** run `git pull` in your clone, build again as in step 3 and
+copy `burrowd` over. Then run this on the server:
 `sudo install -m 755 burrowd /usr/local/bin/ && sudo systemctl restart burrowd`.
-Update the client with `go install ./cmd/burrow`.
+
+**To update the client,** run the `go install` command from part 2 again.
 
 Paths under `/_burrow/` belong to burrow. All others reach your app.
 
 ## Try it on one computer
 
-No server, domain or certificate is needed with `--dev`.
+No server, domain or certificate is needed with `--dev`. In a clone of this
+repository:
 
 ```sh
 go build -o bin/ ./cmd/...

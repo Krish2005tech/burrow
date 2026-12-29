@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"burrow/internal/protocol"
+	"github.com/krish2005tech/burrow/internal/protocol"
 
 	"github.com/hashicorp/yamux"
 )

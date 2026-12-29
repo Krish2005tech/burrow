@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"burrow/internal/protocol"
-	"burrow/internal/token"
-	"burrow/internal/wire"
+	"github.com/krish2005tech/burrow/internal/protocol"
+	"github.com/krish2005tech/burrow/internal/token"
+	"github.com/krish2005tech/burrow/internal/wire"
 
 	"github.com/coder/websocket"
 	"github.com/hashicorp/yamux"

@@ -1,4 +1,4 @@
-module burrow
+module github.com/krish2005tech/burrow
 
 go 1.26.0
 

@@ -4,7 +4,7 @@ import (
 	"flag"
 	"testing"
 
-	"burrow/internal/token"
+	"github.com/krish2005tech/burrow/internal/token"
 )
 
 func TestSingleOwner(t *testing.T) {

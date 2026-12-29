@@ -9,8 +9,8 @@ import (
 	"os"
 	"time"
 
-	"burrow/internal/client"
-	"burrow/internal/protocol"
+	"github.com/krish2005tech/burrow/internal/client"
+	"github.com/krish2005tech/burrow/internal/protocol"
 )
 
 const guestUsage = "usage: burrow guest create [--time 1h] | status | revoke"

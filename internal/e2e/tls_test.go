@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"burrow/internal/client"
-	"burrow/internal/protocol"
-	"burrow/internal/server"
+	"github.com/krish2005tech/burrow/internal/client"
+	"github.com/krish2005tech/burrow/internal/protocol"
+	"github.com/krish2005tech/burrow/internal/server"
 
 	"github.com/coder/websocket"
 )

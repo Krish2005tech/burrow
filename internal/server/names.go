@@ -4,7 +4,7 @@ import (
 	"crypto/rand"
 	"strings"
 
-	"burrow/internal/protocol"
+	"github.com/krish2005tech/burrow/internal/protocol"
 )
 
 var reservedNames = map[string]bool{tunnelHost: true, "www": true, "api": true, "admin": true}

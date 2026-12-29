@@ -20,9 +20,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"burrow/internal/server"
-	"burrow/internal/tlscert"
-	"burrow/internal/token"
+	"github.com/krish2005tech/burrow/internal/server"
+	"github.com/krish2005tech/burrow/internal/tlscert"
+	"github.com/krish2005tech/burrow/internal/token"
 )
 
 // version is set by the linker in release builds.

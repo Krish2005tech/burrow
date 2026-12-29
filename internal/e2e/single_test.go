@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"testing"
 
-	"burrow/internal/protocol"
-	"burrow/internal/server"
+	"github.com/krish2005tech/burrow/internal/protocol"
+	"github.com/krish2005tech/burrow/internal/server"
 )
 
 // startSingle starts a server in single-host mode. Its public host is
