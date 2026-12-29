@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"burrow/internal/protocol"
+	"burrow/internal/token"
 	"burrow/internal/wire"
 )
 
@@ -29,8 +30,8 @@ type Config struct {
 	Dev bool
 	// TLSConfig enables HTTPS. Nil means plain HTTP.
 	TLSConfig *tls.Config
-	// Authenticate resolves a token to a stable, non-secret ID. Required.
-	Authenticate func(token string) (id string, ok bool, err error)
+	// Tokens decides who may open tunnels. Required.
+	Tokens *token.Store
 
 	MaxTunnelsPerToken  int // Default 5.
 	MaxStreamsPerTunnel int // Default 200.

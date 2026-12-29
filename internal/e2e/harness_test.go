@@ -56,7 +56,7 @@ func startServer(t *testing.T, edit ...func(*server.Config)) *testServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := server.Config{Domain: "localhost", Dev: true, ShutdownGrace: time.Second, Authenticate: tokens.Authenticate}
+	cfg := server.Config{Domain: "localhost", Dev: true, ShutdownGrace: time.Second, Tokens: tokens}
 	for _, e := range edit {
 		e(&cfg)
 	}

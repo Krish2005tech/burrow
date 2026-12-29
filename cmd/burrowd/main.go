@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -31,7 +32,8 @@ const usage = `burrowd is the public side of burrow.
 
 Usage:
   burrowd [flags]                      run the server
-  burrowd token create [--name NAME]   print a new client token, once
+  burrowd token create [--name NAME]   print the owner's token, once
+          [--replace]                  and cancel the previous one
   burrowd token list                   list tokens by ID
   burrowd token revoke ID              delete a token
   burrowd version
@@ -118,7 +120,7 @@ func runServer(ctx context.Context, args []string) error {
 	cfg := server.Config{
 		Domain:              *domain,
 		Dev:                 *dev,
-		Authenticate:        tokens.Authenticate,
+		Tokens:              tokens,
 		MaxTunnelsPerToken:  *maxTunnels,
 		MaxStreamsPerTunnel: *maxStreams,
 		MaxHeaderBytes:      *maxHeader,
@@ -192,10 +194,11 @@ func runToken(args []string) error {
 	switch args[0] {
 	case "create":
 		name := fs.String("name", "", "a `label` to recognise the token by")
+		replace := fs.Bool("replace", false, "cancel the existing owner token")
 		if err := parse(fs, args[1:]); err != nil {
 			return err
 		}
-		tok, rec, err := tokenStore(*dataDir).Create(*name)
+		tok, rec, err := createOwner(tokenStore(*dataDir), *name, *replace)
 		if err != nil {
 			return err
 		}
@@ -212,9 +215,13 @@ func runToken(args []string) error {
 			return err
 		}
 		tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "ID\tCREATED\tNAME")
+		fmt.Fprintln(tw, "ID\tCREATED\tEXPIRES\tNAME")
 		for _, r := range recs {
-			fmt.Fprintf(tw, "%s\t%s\t%s\n", r.ID, r.Created.Format(time.DateTime), r.Name)
+			expires := "never"
+			if !r.Expires.IsZero() {
+				expires = r.Expires.Format(time.DateTime)
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.ID, r.Created.Format(time.DateTime), expires, r.Name)
 		}
 		return tw.Flush()
 	case "revoke":
@@ -232,6 +239,29 @@ func runToken(args []string) error {
 	default:
 		return fmt.Errorf("unknown command: token %s", args[0])
 	}
+}
+
+// createOwner keeps the server to a single owner token. Guest tokens do not
+// count: the owner makes those from the client.
+func createOwner(store *token.Store, name string, replace bool) (string, token.Record, error) {
+	recs, err := store.List()
+	if err != nil {
+		return "", token.Record{}, err
+	}
+	recs = slices.DeleteFunc(recs, func(r token.Record) bool { return r.Guest })
+	if len(recs) > 0 && !replace {
+		return "", token.Record{}, fmt.Errorf("an owner token already exists (%s %s); pass --replace to cancel it", recs[0].ID, recs[0].Name)
+	}
+	tok, rec, err := store.Create(name)
+	if err != nil {
+		return "", token.Record{}, err
+	}
+	for _, old := range recs {
+		if err := store.Revoke(old.ID); err != nil {
+			return "", token.Record{}, fmt.Errorf("cancelling the previous token: %w", err)
+		}
+	}
+	return tok, rec, nil
 }
 
 func dataDirFlag(fs *flag.FlagSet) *string {

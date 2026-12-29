@@ -62,6 +62,7 @@ const (
 	CodeBadRequest         ErrorCode = "bad_request"
 	CodeUnsupportedVersion ErrorCode = "unsupported_version"
 	CodeUnauthorized       ErrorCode = "unauthorized"
+	CodeTokenExpired       ErrorCode = "token_expired"
 	CodeInvalidSubdomain   ErrorCode = "invalid_subdomain"
 	CodeReservedSubdomain  ErrorCode = "reserved_subdomain"
 	CodeTooManyTunnels     ErrorCode = "too_many_tunnels"

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"burrow/internal/protocol"
+	"burrow/internal/token"
 	"burrow/internal/wire"
 
 	"github.com/coder/websocket"
@@ -128,7 +129,10 @@ func (s *Server) register(hello protocol.Hello, session *yamux.Session) (*tunnel
 		return nil, protocol.Errorf(protocol.CodeUnsupportedVersion,
 			"client speaks protocol %d but the server needs %d; upgrade the older one", hello.Version, protocol.Version)
 	}
-	tokenID, ok, err := s.cfg.Authenticate(hello.Token)
+	rec, ok, err := s.cfg.Tokens.Authenticate(hello.Token)
+	if errors.Is(err, token.ErrExpired) {
+		return nil, protocol.Errorf(protocol.CodeTokenExpired, "this token has expired")
+	}
 	if err != nil {
 		return nil, fmt.Errorf("checking token: %w", err)
 	}
@@ -144,7 +148,7 @@ func (s *Server) register(hello protocol.Hello, session *yamux.Session) (*tunnel
 	}
 	t := newTunnel(tunnelConfig{
 		name:       name,
-		tokenID:    tokenID,
+		tokenID:    rec.ID,
 		instance:   hello.Instance,
 		hostHeader: hello.HostHeader,
 		maxStreams: s.cfg.MaxStreamsPerTunnel,

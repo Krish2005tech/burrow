@@ -5,7 +5,35 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestGuestExpiry(t *testing.T) {
+	s := NewStore(t.TempDir())
+	for _, ttl := range []time.Duration{-time.Hour, 0, MinGuestTTL - 1, MaxGuestTTL + 1} {
+		if _, _, err := s.CreateGuest(ttl); err == nil {
+			t.Errorf("guest token lasting %v accepted", ttl)
+		}
+	}
+	tok, rec, err := s.CreateGuest(MaxGuestTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left := time.Until(rec.Expires); left > MaxGuestTTL || left < MaxGuestTTL-time.Minute {
+		t.Errorf("expires in %v", left)
+	}
+	if got, ok, err := s.Authenticate(tok); !ok || err != nil || !got.Guest || !got.Expires.Equal(rec.Expires) {
+		t.Errorf("valid guest token: got=%+v ok=%v err=%v", got, ok, err)
+	}
+
+	old, _, err := s.create(Record{Guest: true, Expires: time.Now().Add(-time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.Authenticate(old); ok || err != ErrExpired {
+		t.Errorf("expired token: ok=%v err=%v", ok, err)
+	}
+}
 
 func TestLifecycle(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "tokens")
@@ -24,8 +52,8 @@ func TestLifecycle(t *testing.T) {
 	if tok == other {
 		t.Fatal("tokens repeat")
 	}
-	if id, ok, err := s.Authenticate(tok); !ok || id != rec.ID || err != nil {
-		t.Errorf("valid token: id=%q ok=%v err=%v", id, ok, err)
+	if got, ok, err := s.Authenticate(tok); !ok || got != rec || got.Guest || err != nil {
+		t.Errorf("valid token: got=%+v ok=%v err=%v", got, ok, err)
 	}
 	for _, bad := range []string{"", "burrow_", tok[:len(tok)-1], tok + "x", strings.TrimPrefix(tok, prefix), rec.SHA256} {
 		if _, ok, _ := s.Authenticate(bad); ok {

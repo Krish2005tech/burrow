@@ -3,7 +3,33 @@ package main
 import (
 	"flag"
 	"testing"
+
+	"burrow/internal/token"
 )
+
+func TestSingleOwner(t *testing.T) {
+	store := token.NewStore(t.TempDir())
+	guest, _, err := store.CreateGuest(token.MaxGuestTTL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, err := createOwner(store, "a", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := createOwner(store, "b", false); err == nil {
+		t.Error("second owner accepted")
+	}
+	second, _, err := createOwner(store, "b", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for tok, want := range map[string]bool{first: false, second: true, guest: true} {
+		if _, ok, _ := store.Authenticate(tok); ok != want {
+			t.Errorf("after replacing: accepted = %v, want %v", ok, want)
+		}
+	}
+}
 
 func TestFlagsOverrideEnvironment(t *testing.T) {
 	t.Setenv("BURROWD_MAX_STREAMS", "7")
