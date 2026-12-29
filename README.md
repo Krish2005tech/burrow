@@ -27,10 +27,10 @@ flowchart LR
         C[burrow client] -- TCP --> A[Local app :3000]
     end
     P == "one yamux stream per request" ==> C
-    C -. "dials wss://tunnel.example.com/connect" .-> VPS
+    C -. "dials wss://tunnel.example.com/_burrow/connect" .-> VPS
 ```
 
-1. The client opens a WebSocket to `tunnel.<domain>/connect` and runs
+1. The client opens a WebSocket to `tunnel.<domain>/_burrow/connect` and runs
    [yamux](https://github.com/hashicorp/yamux) over it, which multiplexes many
    streams over that one connection.
 2. On the first stream it sends a JSON handshake with the protocol version, its
@@ -73,7 +73,55 @@ Open <http://xyz.localhost:8080>. Chrome and Firefox resolve `*.localhost`
 themselves. If another tool does not, set the header by hand:
 `curl -H 'Host: xyz.localhost' http://localhost:8080/`.
 
-## Run it on a VPS
+## Run it at one address, behind nginx
+
+The simplest setup for personal use: one public address, say
+`tunnel.example.com`, shows whichever port you are serving. A friend can use it
+while you do not. nginx keeps ports 80 and 443, so other sites on the server are
+not affected, and there is no wildcard record or DNS API token.
+
+```sh
+# DNS: an A record for tunnel.example.com with the server's address, DNS only.
+
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o burrowd ./cmd/burrowd
+# copy burrowd and deploy/single-host/ to the server, put your host name in both
+# files, then there:
+
+sudo useradd --system --shell /usr/sbin/nologin burrow
+sudo install -m 755 burrowd /usr/local/bin/
+sudo install -m 644 burrowd.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now burrowd
+sudo -u burrow burrowd token create --name laptop --data-dir /var/lib/burrow
+
+sudo install -m 644 nginx.conf /etc/nginx/sites-available/tunnel.example.com
+sudo ln -s /etc/nginx/sites-available/tunnel.example.com /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d tunnel.example.com --redirect
+```
+
+On your computer:
+
+```sh
+burrow login --server https://tunnel.example.com   # once; paste the token
+burrow http 3000                                   # Ctrl+C, then another port, to switch
+```
+
+To lend it to a friend:
+
+```sh
+burrow guest create --time 5h    # prints the command to send them; 1h by default, 24h at most
+burrow guest status              # who is live, and how long the token still lasts
+burrow guest revoke              # cuts them off
+```
+
+- You always win: connecting while the guest is live replaces their tunnel. Their
+  client keeps trying and comes back when you stop.
+- When a guest token expires or is revoked, its live tunnel is cut too.
+- There is one guest token at a time. A new one cancels the old one.
+- Paths under `/_burrow/` belong to burrow. All others reach your app.
+
+## Run it on a VPS with a wildcard domain
 
 You need a VPS with ports 80 and 443 free, and a domain whose DNS is hosted at
 Cloudflare. For another DNS host see [Other DNS providers](#other-dns-providers).
@@ -145,6 +193,9 @@ Encrypt's rate limits. Failures are retried automatically.
 | `  --subdomain NAME` | ask for a name; random by default |
 | `  --host-header VALUE` | send this `Host` to the app; `rewrite` means its local address |
 | `  --server URL` | use another server once |
+| `  --guest --token TOKEN` | connect with a guest token, without a login |
+| `burrow guest create [--time 1h]` | make a guest token; cancels the previous one |
+| `burrow guest status`, `revoke` | see who is live; end guest access |
 
 `BURROW_SERVER` and `BURROW_TOKEN` override the config file.
 
@@ -163,6 +214,7 @@ Run `burrowd --help` for the full list. Each flag can be set in the environment:
 | Flag | Default | |
 | --- | --- | --- |
 | `--domain` | | parent of all tunnel names |
+| `--single-host` | | one address for all tunnels, plain HTTP on `127.0.0.1:8005` for a proxy |
 | `--dev` | off | plain HTTP on `127.0.0.1:8080` |
 | `--addr`, `--http-addr` | `:443`, `:80` | HTTPS, and the redirect to it |
 | `--data-dir` | `~/.burrowd` | tokens and certificates |
@@ -172,7 +224,8 @@ Run `burrowd --help` for the full list. Each flag can be set in the environment:
 | `--max-header-bytes`, `--header-timeout` | 64 KiB, 10s | |
 | `--shutdown-grace` | 10s | time for running requests to finish |
 
-`burrowd token create`, `list` and `revoke` take effect without a restart.
+`burrowd token create`, `list` and `revoke` take effect without a restart. There is
+one owner token; `token create --replace` cancels it and makes a new one.
 
 ### Other DNS providers
 
@@ -204,8 +257,12 @@ What burrow does:
 What to know before relying on it:
 
 - The server sees all traffic in clear text, because TLS ends there.
-- Revoking a token stops new connections. To cut a tunnel that is already open,
-  restart the server.
+- Revoking with `burrowd token revoke` or replacing the owner token stops new
+  connections. To cut a tunnel that is already open, restart the server.
+  `burrow guest revoke` does cut it.
+- The owner token is not tied to a machine. Whoever copies it can connect as you.
+- With `--single-host`, the server trusts the `X-Real-IP` header, so only the
+  proxy may be able to reach its port.
 - Tunnels under one domain are *same-site* to browsers, and one app can set
   cookies for the whole parent domain. Do not share a server between people who
   do not trust each other, or put tunnels under a domain with sensitive cookies.

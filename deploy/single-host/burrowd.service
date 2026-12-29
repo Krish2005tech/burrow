@@ -1,0 +1,46 @@
+[Unit]
+Description=burrow tunnel server (single host, behind nginx)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=burrow
+Group=burrow
+# The public address. nginx handles HTTPS for it and forwards to port 8005.
+Environment=BURROWD_SINGLE_HOST=tunnel.example.com
+Environment=BURROWD_ADDR=127.0.0.1:8005
+Environment=BURROWD_DATA_DIR=/var/lib/burrow
+# Each concurrent request can buffer up to 512 KiB on a slow connection.
+Environment=BURROWD_MAX_STREAMS_PER_TUNNEL=50
+Environment=GOMEMLIMIT=96MiB
+MemoryMax=128M
+ExecStart=/usr/local/bin/burrowd
+Restart=on-failure
+RestartSec=5
+# Must exceed --shutdown-grace, or draining requests get killed.
+TimeoutStopSec=20
+
+StateDirectory=burrow
+StateDirectoryMode=0700
+# Every visitor connection takes a descriptor; the default of 1024 is too few.
+LimitNOFILE=65536
+
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

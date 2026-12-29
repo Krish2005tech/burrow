@@ -48,6 +48,7 @@ jobs:
           go build -o burrowd ./cmd/burrowd
           sudo install burrowd /usr/local/bin/
           systemd-analyze verify deploy/burrowd.service
+          systemd-analyze verify deploy/single-host/burrowd.service
 
   docker:
     runs-on: ubuntu-latest
