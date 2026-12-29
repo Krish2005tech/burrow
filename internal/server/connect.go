@@ -71,6 +71,10 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.registry.remove(t)
 	release()
+	if !t.expires.IsZero() {
+		expiry := time.AfterFunc(time.Until(t.expires), func() { _ = session.Close() })
+		defer expiry.Stop()
+	}
 
 	enc := json.NewEncoder(control)
 	if err := enc.Encode(protocol.Welcome{URL: s.publicURL(t.name), Subdomain: t.name}); err != nil {
@@ -152,6 +156,8 @@ func (s *Server) register(hello protocol.Hello, session *yamux.Session) (*tunnel
 	t := newTunnel(tunnelConfig{
 		name:       name,
 		tokenID:    rec.ID,
+		expires:    rec.Expires,
+		guest:      rec.Guest,
 		instance:   hello.Instance,
 		hostHeader: hello.HostHeader,
 		maxStreams: s.cfg.MaxStreamsPerTunnel,
@@ -163,6 +169,12 @@ func (s *Server) register(hello protocol.Hello, session *yamux.Session) (*tunnel
 	}
 	if replaced != nil {
 		_ = replaced.session.Close()
+	}
+	// If the token was revoked after the check above but before the claim, the
+	// revocation could not find this tunnel to close it.
+	if _, ok, err := s.cfg.Tokens.Authenticate(hello.Token); err != nil || !ok {
+		s.registry.remove(t)
+		return nil, protocol.Errorf(protocol.CodeUnauthorized, "invalid token")
 	}
 	return t, nil
 }

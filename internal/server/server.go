@@ -62,6 +62,7 @@ type Server struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	guestMu    sync.Mutex    // Serialises changes to the guest token.
 	handshakes chan struct{} // Semaphore for unauthenticated connections.
 
 	urlScheme, urlPort string // Set by Serve before any request is handled.
@@ -204,6 +205,8 @@ func (s *Server) serveControl(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case protocol.ConnectPath:
 		s.handleConnect(w, r)
+	case protocol.GuestPath:
+		s.serveGuest(w, r)
 	default:
 		http.NotFound(w, r)
 	}

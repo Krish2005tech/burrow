@@ -22,6 +22,27 @@ const ControlPrefix = "/_burrow/"
 // ConnectPath is the server's WebSocket endpoint.
 const ConnectPath = ControlPrefix + "connect"
 
+// GuestPath is where the owner manages the guest token. Requests carry the
+// owner's token as a bearer token, and every answer is a GuestReply.
+const GuestPath = ControlPrefix + "guest"
+
+// GuestRequest is the body of a POST to GuestPath.
+type GuestRequest struct {
+	// Seconds is how long the token lasts.
+	Seconds int64 `json:"seconds"`
+}
+
+// GuestReply describes the state after the request.
+type GuestReply struct {
+	// Token is set only in the answer that creates it.
+	Token string `json:"token,omitempty"`
+	// Expires is zero if there is no guest token.
+	Expires   time.Time `json:"expires,omitzero"`
+	OwnerLive bool      `json:"owner_live"`
+	GuestLive bool      `json:"guest_live"`
+	Error     *Error    `json:"error,omitempty"`
+}
+
 // MaxHelloBytes bounds what an as yet unauthenticated peer can make the server
 // buffer.
 const MaxHelloBytes = 8 << 10
@@ -72,6 +93,7 @@ const (
 	CodeReservedSubdomain  ErrorCode = "reserved_subdomain"
 	CodeTooManyTunnels     ErrorCode = "too_many_tunnels"
 	CodeSubdomainInUse     ErrorCode = "subdomain_in_use"
+	CodeOwnerActive        ErrorCode = "owner_active"
 	CodeInternal           ErrorCode = "internal"
 )
 

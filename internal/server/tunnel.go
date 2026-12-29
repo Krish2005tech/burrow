@@ -18,6 +18,8 @@ import (
 type tunnel struct {
 	name     string
 	tokenID  string
+	expires  time.Time // Zero for the owner.
+	guest    bool
 	instance string
 	session  *yamux.Session
 	proxy    *httputil.ReverseProxy
@@ -27,6 +29,8 @@ type tunnel struct {
 
 type tunnelConfig struct {
 	name, tokenID, instance string
+	expires                 time.Time
+	guest                   bool
 	hostHeader              string
 	maxStreams              int
 	forwarded               func(*httputil.ProxyRequest)
@@ -37,6 +41,8 @@ func newTunnel(cfg tunnelConfig, session *yamux.Session, log *slog.Logger) *tunn
 	t := &tunnel{
 		name:     name,
 		tokenID:  cfg.tokenID,
+		expires:  cfg.expires,
+		guest:    cfg.guest,
 		instance: cfg.instance,
 		session:  session,
 		slots:    make(chan struct{}, cfg.maxStreams),
